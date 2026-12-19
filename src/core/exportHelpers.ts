@@ -146,7 +146,9 @@ if errorlevel 1 goto :error
 
 echo.
 echo [4/4] Vytvarim Windows instalator a prenosnou verzi (.exe)...
-call "%~dp0electron\\node_modules\\.bin\\electron-builder.cmd" --win nsis portable --x64 --config electron-builder.yml
+for /f "delims=" %%V in ('node -p "require('./electron/node_modules/electron/package.json').version"') do set "ELECTRON_VERSION=%%V"
+if "%ELECTRON_VERSION%"=="" goto :error
+call "%~dp0electron\\node_modules\\.bin\\electron-builder.cmd" --win nsis portable --x64 --config electron-builder.yml -c.electronVersion="%ELECTRON_VERSION%" -c.npmRebuild=false
 if errorlevel 1 goto :error
 
 echo.
