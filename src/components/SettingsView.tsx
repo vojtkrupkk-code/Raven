@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
 import {
   Bookmark,
   Clock,
@@ -10,6 +11,8 @@ import {
   Image as ImageIcon,
   Keyboard,
   KeyRound,
+  LogOut,
+  Mail,
   Monitor,
   Moon,
   Palette,
@@ -17,10 +20,12 @@ import {
   Search,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   Sun,
   Terminal,
   Trash2,
   Upload,
+  User as UserIcon,
 } from 'lucide-react';
 import {
   type DesktopRuntimeInfo,
@@ -45,7 +50,8 @@ import type {
   StartupBehavior,
   ThemeMode,
 } from '../core/types';
-import { formatDomain, normalizeExternalUrl } from '../core/urlUtils';
+import { formatDomain, normalizeExternalUrl, RAVEN_MAIL_URL } from '../core/urlUtils';
+import { GoogleSignInButton } from './GoogleSignInButton';
 import { RavenLogo } from './RavenLogo';
 import { WallpaperLibraryModal } from './WallpaperLibraryModal';
 
@@ -56,6 +62,12 @@ interface SettingsViewProps {
   history: HistoryRecord[];
   downloads: DownloadItem[];
   privacyStats: PrivacyStats;
+  authUser?: User | null;
+  hasGmailToken?: boolean;
+  isSigningIn?: boolean;
+  authError?: string | null;
+  onSignInWithGoogle?: () => Promise<string | null>;
+  onSignOutGoogle?: () => Promise<void>;
   onSelectSection: (section: SettingsSection) => void;
   onUpdateSettings: (patch: Partial<BrowserSettings>) => void;
   onUpdatePermission: <K extends keyof SitePermissions>(key: K, value: SitePermissions[K]) => void;
@@ -77,6 +89,7 @@ interface SettingsViewProps {
 }
 
 const SECTIONS: Array<{ id: SettingsSection; label: string; icon: typeof Palette }> = [
+  { id: 'account', label: 'Účet a Google', icon: UserIcon },
   { id: 'appearance', label: 'Vzhled a tapety', icon: Palette },
   { id: 'search', label: 'Vyhledávání a AI', icon: Search },
   { id: 'home', label: 'Domovská stránka', icon: Home },
@@ -157,6 +170,12 @@ export function SettingsView({
   history,
   downloads,
   privacyStats,
+  authUser = null,
+  hasGmailToken = false,
+  isSigningIn = false,
+  authError = null,
+  onSignInWithGoogle,
+  onSignOutGoogle,
   onSelectSection,
   onUpdateSettings,
   onUpdatePermission,
@@ -328,6 +347,111 @@ export function SettingsView({
       {/* Main Settings Content */}
       <main className="flex-1 overflow-y-auto px-5 sm:px-10 py-8">
         <div className="max-w-[780px]">
+          {/* SECTION: ACCOUNT */}
+          {activeSection === 'account' && (
+            <section aria-labelledby="sec-account">
+              <h1 id="sec-account" className="text-2xl font-semibold tracking-[-0.01em]">
+                Účet Raven a přihlášení přes Google
+              </h1>
+              <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                Přihlaste se přes Google jednou a zůstaňte přihlášení v Ravenu i při otevírání Gmailu a dalších služeb Google.
+              </p>
+
+              <div className="mt-6 p-6 rounded-3xl bg-white/80 dark:bg-[#191E38]/80 backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-sm">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-center gap-4 min-w-0">
+                    <div className="w-14 h-14 rounded-full bg-[#5B4CE6]/15 text-[#5B4CE6] dark:text-indigo-200 font-semibold text-lg flex items-center justify-center shrink-0 overflow-hidden">
+                      {authUser?.photoURL ? (
+                        <img
+                          src={authUser.photoURL}
+                          alt=""
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : authUser ? (
+                        (authUser.displayName || authUser.email || 'U')[0].toUpperCase()
+                      ) : (
+                        <UserIcon className="w-6 h-6" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-base font-semibold text-slate-900 dark:text-white truncate">
+                        {authUser ? authUser.displayName || 'Účet Google' : 'Nepřihlášeno'}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                        {authUser
+                          ? authUser.email
+                          : 'Vytvořte si účet přihlášením přes váš existující účet Google.'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {authUser ? (
+                    <button
+                      type="button"
+                      onClick={() => onSignOutGoogle?.()}
+                      className="h-10 px-4 rounded-full border border-slate-300 dark:border-white/15 hover:bg-red-50 hover:border-red-300 hover:text-red-700 dark:hover:bg-red-950/35 dark:hover:text-red-300 text-xs font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shrink-0"
+                    >
+                      <LogOut className="w-4 h-4" />
+                      Odhlásit se
+                    </button>
+                  ) : (
+                    onSignInWithGoogle && (
+                      <GoogleSignInButton
+                        disabled={isSigningIn}
+                        label={isSigningIn ? 'Přihlašuji…' : 'Přihlásit se přes Google'}
+                        onClick={() => {
+                          onSignInWithGoogle().catch(() => {});
+                        }}
+                      />
+                    )
+                  )}
+                </div>
+
+                {authError && (
+                  <p role="alert" className="mt-4 text-xs text-red-600 dark:text-red-400">
+                    {authError}
+                  </p>
+                )}
+
+                <div className="mt-6 pt-5 border-t border-slate-200/70 dark:border-white/10 space-y-3 text-xs text-slate-600 dark:text-slate-300">
+                  <div className="flex items-start gap-2.5">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Trvalá relace na Windows:</strong> Po přihlášení do Gmailu, Disku, YouTube nebo Kalendáře v desktopové verzi Ravenu se všechny cookies a přihlášení bezpečně ukládají na disk a prohlížeč vás sám neodhlašuje.
+                    </span>
+                  </div>
+                  <div className="flex items-start gap-2.5">
+                    <Mail className="w-4 h-4 text-[#5B4CE6] dark:text-indigo-300 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Gmail přímo v Ravenu:</strong> Po připojení účtu můžete číst svou doručenou poštu přímo na kartě Gmail (pouze ke čtení, s vaším svolením).
+                    </span>
+                  </div>
+                </div>
+
+                <div className="mt-5 flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(RAVEN_MAIL_URL, 'Gmail')}
+                    className="h-9 px-4 rounded-full bg-[#5B4CE6] hover:bg-[#4E3FD9] text-white text-xs font-medium inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <Mail className="w-3.5 h-3.5" />
+                    {authUser && !hasGmailToken ? 'Otevřít Gmail a obnovit přístup' : 'Otevřít Gmail v Ravenu'}
+                  </button>
+                  <a
+                    href="https://mail.google.com"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="h-9 px-4 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-white/10 dark:hover:bg-white/16 text-xs font-medium inline-flex items-center gap-1.5"
+                  >
+                    Otevřít mail.google.com
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              </div>
+            </section>
+          )}
+
           {/* SECTION: APPEARANCE */}
           {activeSection === 'appearance' && (
             <section aria-labelledby="sec-appearance">

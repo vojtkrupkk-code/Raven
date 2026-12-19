@@ -13,6 +13,7 @@ export type StartupBehavior = 'home' | 'restore-last' | 'raven-ai';
 export type SearchEngineOption = 'raven-hybrid' | 'raven-wikipedia' | 'google' | 'seznam' | 'duckduckgo';
 
 export type SettingsSection =
+  | 'account'
   | 'appearance'
   | 'search'
   | 'home'
@@ -36,6 +37,16 @@ export interface BrowserTab {
   isLoading: boolean;
   reloadNonce: number;
   phishingBypassedUrls: string[];
+  pinned?: boolean;
+  muted?: boolean;
+}
+
+export interface ReadingListItem {
+  id: string;
+  title: string;
+  url: string;
+  addedAt: number;
+  read?: boolean;
 }
 
 export interface FavoriteService {
@@ -104,6 +115,9 @@ export interface BrowserSettings {
   safeSearch?: boolean;
   openSearchResultsInNewTab?: boolean;
   startupBehavior?: StartupBehavior;
+  homeWidgets?: string[];
+  zoomLevel?: number;
+  showSidebar?: boolean;
   showBookmarksBar: boolean;
   compactChrome: boolean;
   searchEngine: SearchEngineOption;
@@ -131,6 +145,7 @@ export interface BrowserState {
   activeTabId: string;
   favorites: FavoriteService[];
   bookmarks: Bookmark[];
+  readingList?: ReadingListItem[];
   history: HistoryRecord[];
   downloads: DownloadItem[];
   settings: BrowserSettings;
@@ -204,6 +219,49 @@ export interface NewsCardItem {
   thumbnailUrl?: string;
 }
 
+export interface ProductCardItem {
+  id: string;
+  title: string;
+  url: string;
+  shopName: string;
+  displayUrl: string;
+  priceText?: string;
+  snippet?: string;
+  thumbnailUrl?: string;
+  isComparator?: boolean;
+}
+
+export type NeutralNewsCategory =
+  | 'all'
+  | 'svet'
+  | 'veda'
+  | 'doprava'
+  | 'sport'
+  | 'kultura'
+  | 'priroda'
+  | 'cestovani';
+
+export interface NeutralNewsItem {
+  id: string;
+  title: string;
+  url: string;
+  source: string;
+  category: Exclude<NeutralNewsCategory, 'all'>;
+  publishedAt: string;
+  publishedTimestamp: number;
+  relativeTime: string;
+  snippet?: string;
+  thumbnailUrl?: string;
+}
+
+export interface NeutralNewsResponse {
+  items: NeutralNewsItem[];
+  category: NeutralNewsCategory;
+  sources: string[];
+  updatedAt: number;
+  filteredOutCount: number;
+}
+
 export interface SearchResponse {
   query: string;
   category: SearchCategory;
@@ -215,6 +273,7 @@ export interface SearchResponse {
   summarySources?: SummarySource[];
   knowledgePanel?: KnowledgePanelData;
   newsCards?: NewsCardItem[];
+  productCards?: ProductCardItem[];
   previewImages?: ImageSearchResult[];
   relatedQueries?: string[];
   results: WebSearchResult[];

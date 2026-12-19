@@ -20,17 +20,19 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { runLiveSearch } from '../core/desktopBridge';
+import { fetchSearchAiOverviewClient, runLiveSearch } from '../core/desktopBridge';
 import type {
   Bookmark,
   BrowserSettings,
   HistoryRecord,
   ImageSearchResult,
   MapSearchResult,
+  ProductCardItem,
   SearchCategory,
   SearchResponse,
 } from '../core/types';
 import { buildSearchUrl, formatDomain, RAVEN_AI_URL, RAVEN_HOME_URL } from '../core/urlUtils';
+import { InstantAnswerCard } from './InstantAnswerCard';
 import { RavenLogo } from './RavenLogo';
 import { SearchInput } from './SearchInput';
 
@@ -121,6 +123,64 @@ function ImageTile({
   );
 }
 
+function ProductCard({
+  product,
+  onOpen,
+}: {
+  product: ProductCardItem;
+  onOpen: (e: React.MouseEvent, url: string, title?: string) => void;
+}) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  return (
+    <button
+      type="button"
+      onClick={(e) => onOpen(e, product.url, product.title)}
+      className="group text-left rounded-2xl overflow-hidden bg-white/80 hover:bg-white dark:bg-[#19162E]/88 dark:hover:bg-[#221E3B] border border-slate-200/80 dark:border-white/10 hover:border-[#5B4CE6]/60 shadow-xs hover:shadow-md transition-all flex flex-col cursor-pointer"
+    >
+      {product.thumbnailUrl && !imgFailed ? (
+        <div className="w-full aspect-[4/3] bg-slate-100 dark:bg-white/6 overflow-hidden">
+          <img
+            src={product.thumbnailUrl}
+            alt={product.title}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onError={() => setImgFailed(true)}
+            className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+          />
+        </div>
+      ) : (
+        <div className="w-full h-16 bg-gradient-to-br from-[#5B4CE6]/15 to-[#8B5CF6]/15 dark:from-[#5B4CE6]/25 dark:to-[#8B5CF6]/18 flex items-center justify-center text-[#5B4CE6] dark:text-[#C5BEFF]">
+          <ShoppingBag className="w-6 h-6" />
+        </div>
+      )}
+      <div className="p-3 flex flex-col flex-1">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold text-[#5B4CE6] dark:text-[#B4ABFF] truncate">
+            {product.shopName}
+          </span>
+          {product.isComparator && (
+            <span className="text-[10px] text-slate-500 dark:text-[#9D98BD] shrink-0">Srovnávač</span>
+          )}
+        </div>
+        <div className="mt-1 text-[12.5px] font-medium leading-snug line-clamp-2 text-slate-900 dark:text-white">
+          {product.title}
+        </div>
+        {product.priceText ? (
+          <div className="mt-auto pt-2 text-[14px] font-semibold font-mono-tabular text-slate-900 dark:text-white">
+            {product.priceText}
+          </div>
+        ) : (
+          <div className="mt-auto pt-2 inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-[#A4A0C3] group-hover:text-[#5B4CE6] dark:group-hover:text-[#C5BEFF]">
+            <span>Přejít do obchodu</span>
+            <ExternalLink className="w-3 h-3" />
+          </div>
+        )}
+      </div>
+    </button>
+  );
+}
+
 function buildOsmEmbedUrl(place: MapSearchResult): string {
   if (place.boundingBox) {
     const [south, north, west, east] = place.boundingBox;
@@ -143,6 +203,7 @@ export function SearchView({
 }: SearchViewProps) {
   const [data, setData] = useState<SearchResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const [aiLoading, setAiLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [page, setPage] = useState(1);
   const [error, setError] = useState<string | null>(null);
@@ -158,31 +219,79 @@ export function SearchView({
     if (!trimmed) {
       setData(null);
       setError(null);
+      setAiLoading(false);
       return;
     }
 
     const controller = new AbortController();
     setLoading(true);
+    setAiLoading(false);
     setLoadingMore(false);
     setPage(1);
     setError(null);
     setLightboxIndex(null);
 
-    runLiveSearch(trimmed, category, engineParam, controller.signal, 1)
+    const shouldLoadAi = category === 'all' && settings.showAiOverview !== false;
+
+    runLiveSearch(trimmed, category, engineParam, controller.signal, 1, shouldLoadAi)
       .then((result) => {
         setData(result);
         setSelectedMapPlace(result.maps?.[0] || null);
+        setLoading(false);
+
+        if (shouldLoadAi && !result.summary && result.results.length > 0) {
+          setAiLoading(true);
+          fetchSearchAiOverviewClient(trimmed, category, result.results, controller.signal)
+            .then((ai) => {
+              if (!ai?.summary) return;
+              setData((prev) => {
+                if (!prev || prev.query.toLowerCase() !== trimmed.toLowerCase()) return prev;
+                const nextFacts = ai.facts && ai.facts.length > 0 ? ai.facts.slice(0, 4) : undefined;
+                return {
+                  ...prev,
+                  summary: ai.summary,
+                  summaryTitle: ai.summaryTitle || 'Raven AI přehled',
+                  summaryPoints: ai.summaryPoints?.length ? ai.summaryPoints : prev.summaryPoints,
+                  summarySources: ai.summarySources?.length ? ai.summarySources : prev.summarySources,
+                  relatedQueries: ai.relatedQueries?.length ? ai.relatedQueries : prev.relatedQueries,
+                  providerUsed: prev.providerUsed.includes('Raven AI')
+                    ? prev.providerUsed
+                    : `${prev.providerUsed} · Raven AI`,
+                  knowledgePanel:
+                    prev.knowledgePanel || nextFacts
+                      ? {
+                          title:
+                            prev.knowledgePanel?.title ||
+                            trimmed.charAt(0).toUpperCase() + trimmed.slice(1),
+                          subtitle: ai.subtitle || prev.knowledgePanel?.subtitle || 'Přehled tématu',
+                          description:
+                            prev.knowledgePanel?.description ||
+                            ai.summary?.split(/(?<=[.!?])\s+/)[0] ||
+                            '',
+                          imageUrl: prev.knowledgePanel?.imageUrl,
+                          wikiUrl: prev.knowledgePanel?.wikiUrl,
+                          facts: nextFacts || prev.knowledgePanel?.facts || [],
+                        }
+                      : undefined,
+                };
+              });
+            })
+            .catch(() => {
+              // Ignore aborted or transient AI overview failures; web results stay intact
+            })
+            .finally(() => {
+              if (!controller.signal.aborted) setAiLoading(false);
+            });
+        }
       })
       .catch((err) => {
         if (err instanceof Error && err.name === 'AbortError') return;
         setError(err instanceof Error ? err.message : 'Nepodařilo se načíst výsledky vyhledávání.');
-      })
-      .finally(() => {
         setLoading(false);
       });
 
     return () => controller.abort();
-  }, [query, category, engineParam, reloadNonce, retryCounter]);
+  }, [query, category, engineParam, reloadNonce, retryCounter, settings.showAiOverview]);
 
   const handleLoadMore = async () => {
     if (loadingMore || !data || !query.trim()) return;
@@ -261,9 +370,9 @@ export function SearchView({
     category === 'all' && featuredResult ? data?.results.slice(1) || [] : data?.results || [];
 
   return (
-    <div className="flex-1 flex flex-col overflow-y-auto bg-gradient-to-br from-[#C4CBFB] via-[#ECEAF7] to-[#FDE7DC] dark:from-[#121528] dark:via-[#171A30] dark:to-[#221B32] text-[#1B1D30] dark:text-slate-100">
-      {/* Translucent Google-Style Search Header */}
-      <div className="sticky top-0 z-20 bg-white/35 dark:bg-[#15182C]/80 backdrop-blur-xl border-b border-white/55 dark:border-white/10">
+    <div className="flex-1 flex flex-col overflow-y-auto bg-[#F4F5FA] dark:bg-[#121024] text-[#1B1D30] dark:text-slate-100">
+      {/* Search Header */}
+      <div className="sticky top-0 z-20 bg-white/85 dark:bg-[#161329]/92 backdrop-blur-xl border-b border-slate-200/80 dark:border-white/8">
         <div className="max-w-[1220px] mx-auto px-4 sm:px-8 pt-4 pb-0">
           <div className="flex items-center gap-4 sm:gap-7">
             <RavenLogo
@@ -316,6 +425,13 @@ export function SearchView({
       {/* Main Content */}
       <main className="flex-1 max-w-[1220px] w-full mx-auto px-4 sm:px-8 py-6">
         <div className="sm:pl-[68px]">
+          {/* Instant Browser Answer Widget (Calculator, Unit Converter, Percentages, Color, Date) */}
+          {category === 'all' && (
+            <div className="mb-6 max-w-[680px]">
+              <InstantAnswerCard query={query} />
+            </div>
+          )}
+
           {/* Loading Skeleton */}
           {loading && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-7" aria-live="polite" aria-busy="true">
@@ -373,7 +489,26 @@ export function SearchView({
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
               {/* Left Primary Column */}
               <div className="lg:col-span-8 space-y-6">
-                {/* 0. Prominent Helpful Raven AI Overview Card */}
+                {/* 0. Prominent Helpful Raven AI Overview Card (streams right in without delaying web results) */}
+                {!data.summary && aiLoading && settings.showAiOverview !== false && (
+                  <section
+                    aria-label="Raven AI přehled se načítá"
+                    className="p-5 rounded-3xl bg-white/70 dark:bg-[#191E38]/72 backdrop-blur-xl border border-indigo-200/70 dark:border-indigo-400/20 animate-pulse"
+                  >
+                    <div className="flex items-center gap-2 text-xs font-semibold text-[#4338CA] dark:text-indigo-300 mb-3">
+                      <span className="w-6 h-6 rounded-lg bg-[#4E51C7]/15 dark:bg-indigo-500/25 inline-flex items-center justify-center">
+                        <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      </span>
+                      <span>Raven AI připravuje přehled…</span>
+                    </div>
+                    <div className="space-y-2">
+                      <div className="h-3.5 bg-slate-300/60 dark:bg-white/10 rounded w-11/12" />
+                      <div className="h-3.5 bg-slate-300/60 dark:bg-white/10 rounded w-4/5" />
+                      <div className="h-3.5 bg-slate-300/60 dark:bg-white/10 rounded w-2/3" />
+                    </div>
+                  </section>
+                )}
+
                 {data.summary && settings.showAiOverview !== false && (
                   <section
                     aria-label="Raven AI přehled"
@@ -437,6 +572,35 @@ export function SearchView({
                         ))}
                       </div>
                     )}
+                  </section>
+                )}
+
+                {/* 0.5. E-shop & Product Cards (automatically shown for shopping intent queries like "židle") */}
+                {data.productCards && data.productCards.length > 0 && (
+                  <section aria-label="Obchody a nabídky">
+                    <div className="flex items-center justify-between gap-2 mb-3">
+                      <button
+                        type="button"
+                        onClick={() => handleCategorySwitch('shopping')}
+                        className="inline-flex items-center gap-1.5 text-[18px] font-semibold text-slate-900 dark:text-white hover:text-[#5B4CE6] dark:hover:text-[#B4ABFF] transition-colors cursor-pointer"
+                      >
+                        <ShoppingBag className="w-4 h-4 text-[#5B4CE6] dark:text-[#B4ABFF]" />
+                        <span>E-shopy a nabídky pro „{query}“</span>
+                        <ChevronRight className="w-4 h-4 text-slate-400" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCategorySwitch('shopping')}
+                        className="text-xs font-medium text-[#5B4CE6] dark:text-[#B4ABFF] hover:underline cursor-pointer"
+                      >
+                        Zobrazit více
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+                      {data.productCards.slice(0, 8).map((prod) => (
+                        <ProductCard key={prod.id} product={prod} onOpen={handleResultOpen} />
+                      ))}
+                    </div>
                   </section>
                 )}
 
@@ -792,6 +956,20 @@ export function SearchView({
                     <p className="text-[14.5px] leading-[1.65] text-slate-800 dark:text-slate-100">
                       {data.summary}
                     </p>
+                  </section>
+                )}
+
+                {category === 'shopping' && data.productCards && data.productCards.length > 0 && (
+                  <section aria-label="Obchody a produkty">
+                    <h2 className="text-[16px] font-semibold mb-3 inline-flex items-center gap-2">
+                      <ShoppingBag className="w-4 h-4 text-[#5B4CE6] dark:text-[#B4ABFF]" />
+                      Nabídky a české e-shopy
+                    </h2>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
+                      {data.productCards.map((prod) => (
+                        <ProductCard key={prod.id} product={prod} onOpen={handleResultOpen} />
+                      ))}
+                    </div>
                   </section>
                 )}
 

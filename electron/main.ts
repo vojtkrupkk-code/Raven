@@ -19,6 +19,7 @@ import {
   type RavenChatMessage,
 } from '../server/ai/ravenAi.ts';
 import type { SearchCategory } from '../server/search/types.ts';
+import { buildCleanChromeUserAgent, shouldAllowAuthPopup } from './sessionPolicy.ts';
 import { ChromiumTabManager, type DesktopPrivacyConfig, type ViewportBounds } from './tabManager.ts';
 import { isAllowedNavigationUrl } from './trackerBlocker.ts';
 
@@ -84,6 +85,24 @@ function createMainWindow() {
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (shouldAllowAuthPopup(url)) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 520,
+          height: 680,
+          autoHideMenuBar: true,
+          title: 'Přihlášení přes Google — Raven',
+          webPreferences: {
+            partition: 'persist:raven-main',
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: true,
+            webSecurity: true,
+          },
+        },
+      };
+    }
     if (isAllowedNavigationUrl(url)) {
       mainWindow?.webContents.send('raven:tab:open-new', { url, isAnonymous: false });
     }
@@ -275,6 +294,7 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(() => {
+    app.userAgentFallback = buildCleanChromeUserAgent(app.userAgentFallback || '');
     registerIpcHandlers();
     createMainWindow();
 
@@ -283,6 +303,10 @@ if (!gotSingleInstanceLock) {
         createMainWindow();
       }
     });
+  });
+
+  app.on('before-quit', () => {
+    tabManager?.flushPersistentCookies().catch(() => {});
   });
 
   app.on('window-all-closed', () => {

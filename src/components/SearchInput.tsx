@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Bookmark, Clock, Globe, Search, X } from 'lucide-react';
+import { ArrowRight, Bookmark, Clock, Globe, Search, X } from 'lucide-react';
 import { fetchLiveSuggestionsClient } from '../core/desktopBridge';
 import type { Bookmark as BookmarkType, HistoryRecord, SuggestionItem } from '../core/types';
 
@@ -168,7 +168,7 @@ export function SearchInput({
 
   const wrapperClass =
     variant === 'glass'
-      ? 'h-[56px] px-5 rounded-full bg-white/72 dark:bg-[#171B30]/80 backdrop-blur-xl border border-white/65 dark:border-white/15 shadow-[0_12px_36px_rgba(24,20,66,0.18)] hover:bg-white/82 dark:hover:bg-[#1C213A]/85 focus-within:bg-white/92 dark:focus-within:bg-[#1D223D]/95 focus-within:ring-2 focus-within:ring-indigo-300/60'
+      ? 'h-[56px] pl-5 pr-2 rounded-full bg-white/84 dark:bg-[#2A2643]/64 backdrop-blur-2xl border border-white/70 dark:border-white/18 shadow-[0_14px_40px_rgba(10,8,28,0.28)] hover:bg-white/92 dark:hover:bg-[#312D4D]/75 focus-within:bg-white dark:focus-within:bg-[#312D4D]/82 focus-within:border-white/90 dark:focus-within:border-white/30'
       : variant === 'search-pill'
         ? 'h-[48px] px-5 rounded-full bg-white/82 dark:bg-[#181D33]/90 backdrop-blur-xl border border-white/75 dark:border-white/15 shadow-[0_4px_20px_rgba(30,27,75,0.08)] hover:bg-white/95 dark:hover:bg-[#1E2440] focus-within:bg-white dark:focus-within:bg-[#1E2440] focus-within:ring-2 focus-within:ring-indigo-400/50'
         : isHero
@@ -237,15 +237,6 @@ export function SearchInput({
             </button>
           )}
 
-          {variant === 'glass' && !value && shortcutHint && (
-            <span
-              aria-hidden="true"
-              className="ml-2 px-2.5 py-1 rounded-lg bg-slate-900/10 dark:bg-white/12 text-[12px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0 select-none"
-            >
-              {shortcutHint}
-            </span>
-          )}
-
           {variant === 'search-pill' && (
             <button
               type="submit"
@@ -256,13 +247,14 @@ export function SearchInput({
             </button>
           )}
 
-          {variant === 'glass' && value && (
+          {variant === 'glass' && (
             <button
               type="submit"
               aria-label="Vyhledat"
-              className="ml-1.5 px-4 py-1.5 rounded-full text-xs font-medium text-white bg-[#4338CA] hover:bg-[#3730A3] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="Vyhledat"
+              className="ml-1.5 w-10 h-10 rounded-full inline-flex items-center justify-center bg-slate-900/10 hover:bg-[#5B4CE6] text-slate-700 hover:text-white dark:bg-white/10 dark:hover:bg-[#5B4CE6] dark:text-white/90 transition-colors shrink-0 cursor-pointer"
             >
-              Hledat
+              <ArrowRight className="w-[18px] h-[18px]" />
             </button>
           )}
 

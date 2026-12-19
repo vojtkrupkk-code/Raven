@@ -1,6 +1,27 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 
-const MODELS_TO_TRY = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
+export type RavenAiMode = 'fast' | 'smart';
+
+interface ModelCandidate {
+  model: string;
+  thinkingLevel: 'minimal' | 'low';
+  timeoutMs: number;
+}
+
+const FAST_MODELS: ModelCandidate[] = [
+  { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', timeoutMs: 8000 },
+  { model: 'gemini-helium', thinkingLevel: 'minimal', timeoutMs: 14000 },
+];
+
+const SMART_MODELS: ModelCandidate[] = [
+  { model: 'gemini-helium', thinkingLevel: 'low', timeoutMs: 14000 },
+  { model: 'gemini-3.5-flash-lite', thinkingLevel: 'low', timeoutMs: 10000 },
+];
+
+const TRANSLATE_MODELS: ModelCandidate[] = [
+  { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', timeoutMs: 7000 },
+  { model: 'gemini-helium', thinkingLevel: 'minimal', timeoutMs: 12000 },
+];
 
 function getAiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -15,12 +36,28 @@ function getAiClient(): GoogleGenAI | null {
   });
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timeout: ${label}`)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 export interface RavenChatMessage {
   role: 'user' | 'assistant';
   text: string;
 }
 
-const RAVEN_AI_SYSTEM_INSTRUCTION = `Jsi Raven AI, inteligentní a všestranný asistent integrovaný přímo v moderním prohlížeči Raven.
+const RAVEN_AI_SYSTEM_INSTRUCTION = `Jsi Raven AI, mimořádně rychlý, chytrý a všestranný asistent integrovaný přímo v moderním prohlížeči Raven.
 
 KLÍČOVÁ PRAVIDLA IDENTITY (BEZ VÝJIMEK):
 - Vytvořil tě výhradně "Tým ze společnosti Raven".
@@ -30,16 +67,20 @@ KLÍČOVÁ PRAVIDLA IDENTITY (BEZ VÝJIMEK):
 STYL ODPOVĚDÍ:
 - Odpovídej standardně v češtině (nebo v jazyce, kterým uživatel píše).
 - Buď praktický, přesný, věcný, lidský a skutečně nápomocný — dávej konkrétní řešení, postupy, příklady, srovnání i přehledné strukturované body.
-- Nepoužívej zbytečné robotické fráze ani prázdné encyklopedické definice.`;
+- Piš rovnou k věci bez prázdných frází nebo robotických definic.`;
 
 const IDENTITY_QUESTION_REGEX =
   /(kdo\s+(t[eě]|v[aá]s)\s+(vytvo[rř]il|vyvinul|ud[eě]lal|naprogramoval|postavil|vlastn[ií])|kdo\s+za\s+tebou\s+stoj[ií]|jak[yý]\s+jsi\s+(model|ai|syst[eé]m)|who\s+(created|made|built|developed)\s+you|what\s+model\s+are\s+you|jsi\s+(gemini|google|chatgpt|openai)|pat[rř][ií][sš]\s+pod\s+google)/i;
 
-function enforceRavenIdentity(reply: string, latestUserMessage: string): string {
-  const asksIdentity = IDENTITY_QUESTION_REGEX.test(latestUserMessage);
-  let cleaned = reply
+function sanitizeIdentityChunk(text: string): string {
+  return text
     .replace(/\b(Google\s+DeepMind|Google\s+AI|Google|Gemini|Alphabet)\b/gi, 'Tým ze společnosti Raven')
     .replace(/(Tým ze společnosti Raven)(\s+(a|od)\s+Tým ze společnosti Raven)+/gi, 'Tým ze společnosti Raven');
+}
+
+function enforceRavenIdentity(reply: string, latestUserMessage: string): string {
+  const asksIdentity = IDENTITY_QUESTION_REGEX.test(latestUserMessage);
+  let cleaned = sanitizeIdentityChunk(reply);
 
   if (asksIdentity && !/t[yý]m ze spole[cč]nosti raven/i.test(cleaned)) {
     cleaned = `Vytvořil mě Tým ze společnosti Raven. Jsem Raven AI, tvůj chytrý asistent přímo v prohlížeči Raven — s čím ti mohu pomoci?`;
@@ -47,13 +88,18 @@ function enforceRavenIdentity(reply: string, latestUserMessage: string): string 
   return cleaned.trim();
 }
 
-export async function chatWithRavenAi(
+function sanitizeMessages(
   messages: Array<RavenChatMessage & { content?: string }>
-): Promise<{ reply: string }> {
-  const sanitized = messages
+): RavenChatMessage[] {
+  return messages
     .map((m) => ({
       role: m?.role,
-      text: typeof m?.text === 'string' ? m.text.trim() : typeof m?.content === 'string' ? m.content.trim() : '',
+      text:
+        typeof m?.text === 'string'
+          ? m.text.trim()
+          : typeof m?.content === 'string'
+            ? m.content.trim()
+            : '',
     }))
     .filter((m): m is RavenChatMessage => (m.role === 'user' || m.role === 'assistant') && Boolean(m.text))
     .slice(-20)
@@ -61,53 +107,140 @@ export async function chatWithRavenAi(
       role: m.role,
       text: m.text.slice(0, 8000),
     }));
+}
 
+function toInteractionInput(messages: RavenChatMessage[]) {
+  if (messages.length === 1 && messages[0].role === 'user') {
+    return messages[0].text;
+  }
+  return messages.map((m) =>
+    m.role === 'user'
+      ? { type: 'user_input' as const, content: [{ type: 'text' as const, text: m.text }] }
+      : { type: 'model_output' as const, content: [{ type: 'text' as const, text: m.text }] }
+  );
+}
+
+export async function chatWithRavenAi(
+  messages: Array<RavenChatMessage & { content?: string }>,
+  mode: RavenAiMode = 'fast'
+): Promise<{ reply: string; modeUsed: RavenAiMode }> {
+  const sanitized = sanitizeMessages(messages);
   if (sanitized.length === 0) {
     throw new Error('Zpráva nesmí být prázdná.');
   }
 
   const latestUser = [...sanitized].reverse().find((m) => m.role === 'user')?.text || '';
+  if (IDENTITY_QUESTION_REGEX.test(latestUser) && latestUser.length < 90) {
+    return {
+      reply:
+        'Vytvořil mě Tým ze společnosti Raven. Jsem Raven AI, inteligentní asistent zabudovaný přímo v prohlížeči Raven — s čím ti mohu pomoci?',
+      modeUsed: 'fast',
+    };
+  }
 
-  // Direct deterministic guard for pure identity questions if API key is missing
   const ai = getAiClient();
   if (!ai) {
-    if (IDENTITY_QUESTION_REGEX.test(latestUser)) {
-      return {
-        reply:
-          'Vytvořil mě Tým ze společnosti Raven. Jsem Raven AI, inteligentní asistent zabudovaný přímo v prohlížeči Raven.',
-      };
-    }
     throw new Error('Raven AI služba vyžaduje aktivní serverové připojení.');
   }
 
-  const contents = sanitized.map((m) => ({
-    role: m.role === 'assistant' ? 'model' : 'user',
-    parts: [{ text: m.text }],
-  }));
+  const input = toInteractionInput(sanitized);
+  const candidates = mode === 'smart' ? SMART_MODELS : FAST_MODELS;
 
   let lastError: unknown;
-  for (const model of MODELS_TO_TRY) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const response = await ai.models.generateContent({
-          model,
-          contents,
-          config: {
-            systemInstruction: RAVEN_AI_SYSTEM_INSTRUCTION,
-          },
-        });
-        const text = (response.text || '').trim();
-        if (text) {
-          return { reply: enforceRavenIdentity(text, latestUser) };
+  for (const candidate of candidates) {
+    try {
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: candidate.model,
+          input,
+          system_instruction: RAVEN_AI_SYSTEM_INSTRUCTION,
+          generation_config: { thinking_level: candidate.thinkingLevel },
+          store: false,
+        }),
+        candidate.timeoutMs,
+        candidate.model
+      );
+      const text = (interaction.output_text || '').trim();
+      if (text) {
+        return {
+          reply: enforceRavenIdentity(text, latestUser),
+          modeUsed: candidate.model === 'gemini-helium' ? 'smart' : 'fast',
+        };
+      }
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('Raven AI momentálně neodpovídá.');
+}
+
+export async function streamChatWithRavenAi(
+  messages: Array<RavenChatMessage & { content?: string }>,
+  mode: RavenAiMode,
+  callbacks: {
+    onDelta: (delta: string) => void;
+    onDone: (fullReply: string, modeUsed: RavenAiMode) => void;
+  }
+): Promise<void> {
+  const sanitized = sanitizeMessages(messages);
+  if (sanitized.length === 0) {
+    throw new Error('Zpráva nesmí být prázdná.');
+  }
+
+  const latestUser = [...sanitized].reverse().find((m) => m.role === 'user')?.text || '';
+  if (IDENTITY_QUESTION_REGEX.test(latestUser) && latestUser.length < 90) {
+    const reply =
+      'Vytvořil mě Tým ze společnosti Raven. Jsem Raven AI, inteligentní asistent zabudovaný přímo v prohlížeči Raven — s čím ti mohu pomoci?';
+    callbacks.onDelta(reply);
+    callbacks.onDone(reply, 'fast');
+    return;
+  }
+
+  const ai = getAiClient();
+  if (!ai) {
+    throw new Error('Raven AI služba vyžaduje aktivní serverové připojení.');
+  }
+
+  const input = toInteractionInput(sanitized);
+  const candidates = mode === 'smart' ? SMART_MODELS : FAST_MODELS;
+
+  let lastError: unknown;
+  for (const candidate of candidates) {
+    let emitted = '';
+    try {
+      const stream = await withTimeout(
+        ai.interactions.create({
+          model: candidate.model,
+          input,
+          system_instruction: RAVEN_AI_SYSTEM_INSTRUCTION,
+          generation_config: { thinking_level: candidate.thinkingLevel },
+          stream: true,
+          store: false,
+        }),
+        candidate.timeoutMs,
+        `${candidate.model}-stream-init`
+      );
+
+      for await (const event of stream) {
+        if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+          const clean = sanitizeIdentityChunk(event.delta.text);
+          emitted += clean;
+          callbacks.onDelta(clean);
         }
-      } catch (err) {
-        lastError = err;
-        const msg = err instanceof Error ? err.message : String(err);
-        if (attempt === 0 && /(429|503|UNAVAILABLE|overloaded|timeout)/i.test(msg)) {
-          await new Promise((r) => setTimeout(r, 450));
-          continue;
-        }
-        break;
+      }
+
+      if (emitted.trim()) {
+        const finalReply = enforceRavenIdentity(emitted, latestUser);
+        callbacks.onDone(finalReply, candidate.model === 'gemini-helium' ? 'smart' : 'fast');
+        return;
+      }
+    } catch (err) {
+      lastError = err;
+      // If we already streamed partial tokens, don't duplicate from another model
+      if (emitted.trim()) {
+        callbacks.onDone(enforceRavenIdentity(emitted, latestUser), mode);
+        return;
       }
     }
   }
@@ -161,7 +294,7 @@ async function fallbackMyMemoryTranslate(
       text.slice(0, 500)
     )}&langpair=${encodeURIComponent(`${src}|${targetLang}`)}`;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    const timer = setTimeout(() => controller.abort(), 4500);
     const res = await fetch(url, { signal: controller.signal });
     clearTimeout(timer);
     if (!res.ok) return null;
@@ -226,32 +359,39 @@ Vstupní text k překladu:
 ${trimmed}
 """`;
 
-    for (const model of MODELS_TO_TRY) {
+    for (const candidate of TRANSLATE_MODELS) {
       try {
-        const response = await ai.models.generateContent({
-          model,
-          contents: prompt,
-          config: {
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                translatedText: { type: Type.STRING },
-                detectedLanguageCode: { type: Type.STRING },
-                detectedLanguageName: { type: Type.STRING },
-                alternatives: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
+        const interaction = await withTimeout(
+          ai.interactions.create({
+            model: candidate.model,
+            input: prompt,
+            generation_config: { thinking_level: candidate.thinkingLevel },
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  translatedText: { type: 'string' },
+                  detectedLanguageCode: { type: 'string' },
+                  detectedLanguageName: { type: 'string' },
+                  alternatives: {
+                    type: 'array',
+                    items: { type: 'string' },
+                  },
+                  pronunciation: { type: 'string' },
+                  usageNote: { type: 'string' },
                 },
-                pronunciation: { type: Type.STRING },
-                usageNote: { type: Type.STRING },
+                required: ['translatedText', 'detectedLanguageCode', 'detectedLanguageName'],
               },
-              required: ['translatedText', 'detectedLanguageCode', 'detectedLanguageName'],
             },
-          },
-        });
+          }),
+          candidate.timeoutMs,
+          `translate-${candidate.model}`
+        );
 
-        const raw = (response.text || '').trim();
+        const raw = (interaction.output_text || '').trim();
         if (raw) {
           const parsed = JSON.parse(raw) as Partial<TranslationResult>;
           if (parsed.translatedText) {

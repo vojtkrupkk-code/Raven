@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Bookmark,
+  BookOpen,
   CalendarDays,
+  Check,
   CloudSun,
   Compass,
+  Copy,
   Download,
   EyeOff,
   FileDown,
@@ -16,10 +20,17 @@ import {
   History,
   Languages,
   Lock,
+  LogOut,
+  Mail,
+  Maximize2,
   Minus,
   Monitor,
   MoreVertical,
+  Newspaper,
+  Pin,
   Plus,
+  Printer,
+  RotateCcw,
   RotateCw,
   Search,
   Settings,
@@ -30,6 +41,9 @@ import {
   Square,
   Star,
   Trash2,
+  User as UserIcon,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { getDesktopBridge } from '../core/desktopBridge';
@@ -50,6 +64,7 @@ import {
   formatDomain,
   isInternalRavenUrl,
   parseSearchUrl,
+  RAVEN_ACCOUNT_URL,
   RAVEN_AI_URL,
   RAVEN_BOOKMARKS_URL,
   RAVEN_CALENDAR_URL,
@@ -57,12 +72,16 @@ import {
   RAVEN_DRIVE_URL,
   RAVEN_HISTORY_URL,
   RAVEN_HOME_URL,
+  RAVEN_MAIL_URL,
+  RAVEN_NEWS_URL,
   RAVEN_PRIVACY_URL,
   RAVEN_SETTINGS_URL,
   RAVEN_TRANSLATE_URL,
   RAVEN_WEATHER_URL,
   resolveOmniboxInput,
+  stripTrackingParams,
 } from '../core/urlUtils';
+import { GoogleSignInButton } from './GoogleSignInButton';
 import { RavenLogo } from './RavenLogo';
 
 interface BrowserChromeProps {
@@ -75,6 +94,12 @@ interface BrowserChromeProps {
   downloads: DownloadItem[];
   settings: BrowserSettings;
   privacyStats: PrivacyStats;
+  authUser?: User | null;
+  hasGmailToken?: boolean;
+  isSigningIn?: boolean;
+  authError?: string | null;
+  onSignInWithGoogle?: () => Promise<string | null>;
+  onSignOutGoogle?: () => Promise<void>;
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onNewTab: (isAnonymous?: boolean) => void;
@@ -93,6 +118,17 @@ interface BrowserChromeProps {
   onClearDownloads: () => void;
   onShowDownloadInFolder?: (downloadId: string) => void;
   onPopoverOpenChange?: (open: boolean) => void;
+  canReopenClosedTab?: boolean;
+  onReopenClosedTab?: () => void;
+  onTogglePinTab?: (tabId: string) => void;
+  onToggleMuteTab?: (tabId: string) => void;
+  onDuplicateTab?: (tabId: string) => void;
+  onCloseOtherTabs?: (tabId: string) => void;
+  onToggleFindBar?: () => void;
+  onToggleTabSearch?: () => void;
+  onToggleReadingList?: () => void;
+  onChangeZoom?: (delta: number | 'reset') => void;
+  onToggleFullscreen?: () => void;
 }
 
 type ActivePopover = 'none' | 'security' | 'shield' | 'bookmarks' | 'downloads' | 'profile' | 'menu';
@@ -145,6 +181,12 @@ export function BrowserChrome({
   downloads,
   settings,
   privacyStats,
+  authUser = null,
+  hasGmailToken = false,
+  isSigningIn = false,
+  authError = null,
+  onSignInWithGoogle,
+  onSignOutGoogle,
   onSelectTab,
   onCloseTab,
   onNewTab,
@@ -163,6 +205,17 @@ export function BrowserChrome({
   onClearDownloads,
   onShowDownloadInFolder,
   onPopoverOpenChange,
+  canReopenClosedTab,
+  onReopenClosedTab,
+  onTogglePinTab,
+  onToggleMuteTab,
+  onDuplicateTab,
+  onCloseOtherTabs,
+  onToggleFindBar,
+  onToggleTabSearch,
+  onToggleReadingList,
+  onChangeZoom,
+  onToggleFullscreen,
 }: BrowserChromeProps) {
   const currentEntry = getCurrentEntry(activeTab);
   const desktop = getDesktopBridge();
@@ -175,6 +228,8 @@ export function BrowserChrome({
   const [isMaximized, setIsMaximized] = useState(false);
   const [downloadingType, setDownloadingType] = useState<'exe' | 'zip' | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [tabContext, setTabContext] = useState<{ tabId: string; x: number; y: number } | null>(null);
+  const [copiedCleanUrl, setCopiedCleanUrl] = useState(false);
 
   const handleDownloadInstaller = async (type: 'exe' | 'zip', fallbackFilename: string) => {
     if (downloadingType) return;
@@ -218,10 +273,12 @@ export function BrowserChrome({
       if (chromeRef.current && !chromeRef.current.contains(e.target as Node)) {
         setPopover('none');
       }
+      setTabContext(null);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setPopover('none');
+        setTabContext(null);
         setAddressFocused(false);
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
@@ -288,12 +345,12 @@ export function BrowserChrome({
       ref={chromeRef}
       className={`shrink-0 select-none relative z-40 transition-colors duration-200 ${
         isAnon
-          ? 'bg-[#121626] border-b border-white/10 text-slate-100'
-          : 'bg-gradient-to-r from-[#A5ACE0] via-[#B4B7E2] to-[#BCB9DC] dark:from-[#15182C] dark:via-[#191C32] dark:to-[#1E1D34] border-b border-white/40 dark:border-white/10 text-[#1E1E32] dark:text-slate-100'
+          ? 'bg-[#100E1F] border-b border-white/10 text-slate-100'
+          : 'bg-[#E9ECF4] dark:bg-[#131126] border-b border-slate-200/80 dark:border-white/8 text-[#1E1E32] dark:text-[#ECEAF8]'
       }`}
     >
-      {/* Row 1: Translucent Tab Strip */}
-      <div className="flex items-end gap-1 px-2.5 pt-2 overflow-x-auto no-scrollbar app-drag">
+      {/* Row 1: Tab Strip */}
+      <div className="flex items-end gap-1 px-2.5 pt-1.5 overflow-x-auto no-scrollbar app-drag">
         <div role="tablist" aria-label="Otevřené panely" className="flex items-end gap-1 min-w-0 flex-1">
           {tabs.map((tab) => {
             const entry = getCurrentEntry(tab);
@@ -304,14 +361,20 @@ export function BrowserChrome({
                 key={tab.id}
                 role="tab"
                 aria-selected={active}
-                className={`app-no-drag group flex items-center gap-2 min-w-[126px] max-w-[238px] flex-1 sm:flex-initial sm:w-[214px] h-[34px] px-3 rounded-t-2xl text-[12.5px] font-medium transition-all duration-150 ${
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setTabContext({ tabId: tab.id, x: Math.min(e.clientX, window.innerWidth - 210), y: e.clientY + 6 });
+                }}
+                className={`app-no-drag group flex items-center gap-2 ${
+                  tab.pinned ? 'w-[44px] justify-center px-1.5' : 'min-w-[126px] max-w-[238px] flex-1 sm:flex-initial sm:w-[210px] px-3'
+                } h-[34px] rounded-t-xl text-[12.5px] font-medium transition-all duration-150 ${
                   active
                     ? isAnon
-                      ? 'bg-[#1C2238] text-white border-t border-x border-white/12'
-                      : 'bg-white/62 dark:bg-[#232844]/95 text-[#1B1D30] dark:text-white shadow-[0_-2px_10px_rgba(30,27,75,0.06)] backdrop-blur-md'
+                      ? 'bg-[#1B1830] text-white border-t border-x border-white/10'
+                      : 'bg-white dark:bg-[#221E3B] text-[#1B1D30] dark:text-white border-t border-x border-slate-200/70 dark:border-white/8'
                     : isAnon
-                      ? 'text-slate-400 hover:bg-white/8 hover:text-slate-200'
-                      : 'text-[#2C2F4C]/80 dark:text-slate-300/80 hover:bg-white/25 dark:hover:bg-white/8 hover:text-[#1B1D30] dark:hover:text-white'
+                      ? 'text-slate-400 hover:bg-white/6 hover:text-slate-200'
+                      : 'text-slate-600 dark:text-[#A4A0C3] hover:bg-white/50 dark:hover:bg-white/6 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 <button
@@ -333,6 +396,10 @@ export function BrowserChrome({
                     <HardDrive className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                   ) : entry.url.startsWith(RAVEN_TRANSLATE_URL) ? (
                     <Languages className="w-3.5 h-3.5 shrink-0 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                  ) : entry.url.startsWith(RAVEN_NEWS_URL) ? (
+                    <Newspaper className="w-3.5 h-3.5 shrink-0 text-violet-500 dark:text-violet-300" aria-hidden="true" />
+                  ) : entry.url.startsWith(RAVEN_MAIL_URL) ? (
+                    <Mail className="w-3.5 h-3.5 shrink-0 text-red-500 dark:text-red-400" aria-hidden="true" />
                   ) : entry.url.startsWith('raven://settings') ? (
                     <Settings className="w-3.5 h-3.5 shrink-0 text-slate-600 dark:text-slate-300" aria-hidden="true" />
                   ) : entry.url === RAVEN_HOME_URL ? (
@@ -340,23 +407,26 @@ export function BrowserChrome({
                   ) : (
                     <Globe className="w-3.5 h-3.5 shrink-0 text-indigo-700/80 dark:text-indigo-300" aria-hidden="true" />
                   )}
-                  <span className="truncate">{entry.title}</span>
+                  {!tab.pinned && <span className="truncate">{entry.title}</span>}
+                  {tab.muted && !tab.pinned && <VolumeX className="w-3 h-3 shrink-0 text-slate-400" />}
                 </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onCloseTab(tab.id);
-                  }}
-                  aria-label={`Zavřít panel ${entry.title}`}
-                  className={`p-0.5 rounded-full transition-colors cursor-pointer shrink-0 ${
-                    active
-                      ? 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-black/10 dark:hover:bg-white/15'
-                      : 'text-slate-600/70 dark:text-slate-400 opacity-65 group-hover:opacity-100 hover:bg-black/10 dark:hover:bg-white/15'
-                  }`}
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
+                {!tab.pinned && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCloseTab(tab.id);
+                    }}
+                    aria-label={`Zavřít panel ${entry.title}`}
+                    className={`p-0.5 rounded-full transition-colors cursor-pointer shrink-0 ${
+                      active
+                        ? 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-black/10 dark:hover:bg-white/15'
+                        : 'text-slate-600/70 dark:text-slate-400 opacity-65 group-hover:opacity-100 hover:bg-black/10 dark:hover:bg-white/15'
+                    }`}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             );
           })}
@@ -422,8 +492,8 @@ export function BrowserChrome({
           settings.compactChrome ? 'py-1.5' : 'py-2'
         } ${
           isAnon
-            ? 'bg-[#1C2238]'
-            : 'bg-white/55 dark:bg-[#232844]/95 backdrop-blur-xl'
+            ? 'bg-[#1B1830]'
+            : 'bg-white dark:bg-[#1E1A35]'
         }`}
       >
         {/* Navigation Arrows & Reload */}
@@ -463,10 +533,10 @@ export function BrowserChrome({
         <div className="relative flex-1 min-w-0">
           <form
             onSubmit={handleAddressSubmit}
-            className={`flex items-center h-[36px] px-3.5 rounded-full border transition-all duration-150 ${
+            className={`flex items-center h-[35px] px-3.5 rounded-full border transition-all duration-150 ${
               isAnon
-                ? 'bg-[#111526] border-white/12 focus-within:border-indigo-400'
-                : 'bg-white/65 dark:bg-[#14172A]/85 border-white/65 dark:border-white/12 hover:bg-white/80 dark:hover:bg-[#171B30] focus-within:bg-white dark:focus-within:bg-[#121526] focus-within:border-indigo-400/80 shadow-[0_1px_4px_rgba(30,27,75,0.05)]'
+                ? 'bg-[#100E1F] border-white/12 focus-within:border-[#7C6DF2]'
+                : 'bg-slate-100/90 dark:bg-[#141226] border-slate-200/80 dark:border-white/10 hover:border-slate-300 dark:hover:border-white/18 focus-within:bg-white dark:focus-within:bg-[#121022] focus-within:border-[#6351E8]'
             }`}
           >
             {/* Leading Icon: Search on Home, Lock on HTTPS/Google Search, Warning on Phishing/HTTP */}
@@ -705,16 +775,38 @@ export function BrowserChrome({
             className="hidden sm:block w-px h-4 bg-[#282B47]/20 dark:bg-white/15 mx-1"
           />
 
-          {/* Profile Avatar Circle ("P") — opens Desktop App / Default Browser / Profile quick card */}
+          {/* Quick Settings gear (matching screenshot) */}
+          <button
+            type="button"
+            onClick={() => onNavigate(RAVEN_SETTINGS_URL)}
+            aria-label="Nastavení"
+            title="Nastavení Raven"
+            className="hidden sm:inline-flex w-8 h-8 items-center justify-center rounded-full text-slate-600 dark:text-[#C5C0DE] hover:bg-black/6 dark:hover:bg-white/10 transition-colors cursor-pointer"
+          >
+            <Settings className="w-[17px] h-[17px]" />
+          </button>
+
+          {/* Profile Avatar Circle */}
           <button
             type="button"
             onClick={() => togglePopover('profile')}
-            aria-label="Profil Raven a aplikace pro Windows"
+            aria-label={authUser ? `Účet ${authUser.displayName || authUser.email}` : 'Účet Raven a přihlášení přes Google'}
             aria-expanded={popover === 'profile'}
-            title="Profil Raven · Výchozí prohlížeč Windows"
-            className="w-7 h-7 rounded-full bg-[#C9C3F5] dark:bg-indigo-500/35 border border-white/70 dark:border-indigo-400/40 text-[#26205A] dark:text-indigo-100 text-xs font-semibold inline-flex items-center justify-center shadow-xs hover:brightness-95 transition cursor-pointer"
+            title={authUser ? `Účet: ${authUser.email}` : 'Přihlásit se přes Google'}
+            className="w-7 h-7 rounded-full bg-[#5B4CE6] text-white text-xs font-semibold inline-flex items-center justify-center shadow-xs hover:brightness-110 transition cursor-pointer overflow-hidden"
           >
-            P
+            {authUser?.photoURL ? (
+              <img
+                src={authUser.photoURL}
+                alt=""
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            ) : authUser ? (
+              (authUser.displayName || authUser.email || 'U')[0].toUpperCase()
+            ) : (
+              <UserIcon className="w-4 h-4" />
+            )}
           </button>
 
           {/* Overflow Menu (⋮) */}
@@ -733,32 +825,88 @@ export function BrowserChrome({
             <MoreVertical className="w-[17px] h-[17px]" />
           </button>
 
-          {/* Profile & Windows Default Browser Popover */}
+          {/* Profile & Google Account Popover */}
           {popover === 'profile' && (
             <div
               role="dialog"
-              aria-label="Profil Raven a instalace do Windows"
-              className="absolute right-0 top-full mt-2 w-[320px] max-w-[calc(100vw-1.5rem)] p-4 bg-white/95 dark:bg-[#15192E]/95 backdrop-blur-xl border border-slate-200/80 dark:border-white/15 rounded-2xl shadow-xl z-50 text-[#0F172A] dark:text-slate-100"
+              aria-label="Účet Raven a přihlášení přes Google"
+              className="absolute right-0 top-full mt-2 w-[332px] max-w-[calc(100vw-1.5rem)] p-4 bg-white/95 dark:bg-[#15192E]/95 backdrop-blur-xl border border-slate-200/80 dark:border-white/15 rounded-2xl shadow-xl z-50 text-[#0F172A] dark:text-slate-100"
             >
               <div className="flex items-center gap-3 pb-3 border-b border-slate-100 dark:border-white/10">
-                <div className="w-10 h-10 rounded-full bg-[#C9C3F5] dark:bg-indigo-500/35 text-[#26205A] dark:text-indigo-100 font-semibold flex items-center justify-center shrink-0">
-                  P
+                <div className="w-10 h-10 rounded-full bg-[#C9C3F5] dark:bg-indigo-500/35 text-[#26205A] dark:text-indigo-100 font-semibold flex items-center justify-center shrink-0 overflow-hidden">
+                  {authUser?.photoURL ? (
+                    <img
+                      src={authUser.photoURL}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : authUser ? (
+                    (authUser.displayName || authUser.email || 'U')[0].toUpperCase()
+                  ) : (
+                    <UserIcon className="w-5 h-5" />
+                  )}
                 </div>
                 <div className="min-w-0">
-                  <div className="text-sm font-semibold truncate">Osobní profil Raven</div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400">
-                    {desktop ? 'Desktopová aplikace Windows' : 'Webový & desktopový režim'}
+                  <div className="text-sm font-semibold truncate">
+                    {authUser ? authUser.displayName || 'Účet Google' : 'Nepřihlášený profil Raven'}
+                  </div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                    {authUser
+                      ? authUser.email
+                      : desktop
+                        ? 'Desktopová aplikace Windows'
+                        : 'Přihlaste se přes účet Google'}
                   </div>
                 </div>
               </div>
 
               <div className="py-3 space-y-2">
+                {!authUser && onSignInWithGoogle && (
+                  <>
+                    <p className="text-[11.5px] text-slate-600 dark:text-slate-300 leading-relaxed px-0.5">
+                      Přihlaste se přes Google pro propojení s Gmailem a trvalé přihlášení bez opakovaného zadávání hesla.
+                    </p>
+                    <GoogleSignInButton
+                      fullWidth
+                      disabled={isSigningIn}
+                      label={isSigningIn ? 'Přihlašuji…' : 'Přihlásit se přes Google'}
+                      onClick={() => {
+                        onSignInWithGoogle().catch(() => {});
+                      }}
+                    />
+                  </>
+                )}
+
+                {authUser && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPopover('none');
+                      onNavigate(RAVEN_MAIL_URL, 'Gmail');
+                    }}
+                    className="w-full py-2.5 px-3 rounded-xl bg-[#5B4CE6] hover:bg-[#4E3FD9] text-white text-xs font-medium inline-flex items-center justify-between transition-colors cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Mail className="w-4 h-4 shrink-0" />
+                      Otevřít Gmail v Ravenu
+                    </span>
+                    {!hasGmailToken && (
+                      <span className="text-[10px] opacity-85">Obnovit</span>
+                    )}
+                  </button>
+                )}
+
+                {authError && (
+                  <p className="text-[11px] text-red-600 dark:text-red-400 px-1">{authError}</p>
+                )}
+
                 {!desktop && !isInstalled && winInstaller?.available && (
                   <button
                     type="button"
                     disabled={downloadingType !== null}
                     onClick={() => handleDownloadInstaller('exe', winInstaller.filename)}
-                    className="w-full py-2.5 px-3 rounded-xl bg-[#4338CA] hover:bg-[#3730A3] disabled:opacity-60 text-white text-xs font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    className="w-full py-2 px-3 rounded-xl bg-[#4338CA]/12 hover:bg-[#4338CA]/20 dark:bg-indigo-500/20 dark:hover:bg-indigo-500/30 disabled:opacity-60 text-[#3730A3] dark:text-indigo-200 text-xs font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
                   >
                     <Monitor className="w-4 h-4 shrink-0" />
                     {downloadingType === 'exe'
@@ -774,11 +922,11 @@ export function BrowserChrome({
                   type="button"
                   onClick={() => {
                     setPopover('none');
-                    onNavigate(`${RAVEN_SETTINGS_URL}?section=desktop`);
+                    onNavigate(RAVEN_ACCOUNT_URL);
                   }}
                   className="w-full py-2 px-3 rounded-xl bg-slate-100/90 dark:bg-white/8 hover:bg-slate-200/80 dark:hover:bg-white/14 text-left text-xs font-medium text-slate-800 dark:text-slate-100 flex items-center justify-between cursor-pointer"
                 >
-                  <span>Nastavit jako výchozí prohlížeč PC</span>
+                  <span>Správa účtu a přihlášení</span>
                   <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
                 </button>
 
@@ -793,6 +941,20 @@ export function BrowserChrome({
                   <EyeOff className="w-3.5 h-3.5 text-indigo-500" />
                   Nový anonymní panel (Ctrl+Shift+N)
                 </button>
+
+                {authUser && onSignOutGoogle && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPopover('none');
+                      onSignOutGoogle().catch(() => {});
+                    }}
+                    className="w-full py-2 px-3 rounded-xl hover:bg-red-50 dark:hover:bg-red-950/35 text-left text-xs text-red-600 dark:text-red-400 flex items-center gap-2 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Odhlásit se z účtu Google
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -832,6 +994,137 @@ export function BrowserChrome({
                 </span>
                 <span className="text-[11px] text-slate-400">Ctrl+Shift+N</span>
               </button>
+              {canReopenClosedTab && onReopenClosedTab && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPopover('none');
+                    onReopenClosedTab();
+                  }}
+                  className="w-full px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 flex items-center justify-between cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
+                    Znovu otevřít panel
+                  </span>
+                  <span className="text-[11px] text-slate-400">Ctrl+Shift+T</span>
+                </button>
+              )}
+              {onToggleTabSearch && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPopover('none');
+                    onToggleTabSearch();
+                  }}
+                  className="w-full px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 flex items-center justify-between cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Search className="w-3.5 h-3.5 text-slate-500" />
+                    Hledat v panelech
+                  </span>
+                  <span className="text-[11px] text-slate-400">Ctrl+Shift+A</span>
+                </button>
+              )}
+              {onToggleFindBar && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPopover('none');
+                    onToggleFindBar();
+                  }}
+                  className="w-full px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 flex items-center justify-between cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Search className="w-3.5 h-3.5 text-slate-500" />
+                    Najít na stránce
+                  </span>
+                  <span className="text-[11px] text-slate-400">Ctrl+F</span>
+                </button>
+              )}
+              <div className="my-1.5 border-t border-slate-100 dark:border-white/10" />
+              <div className="px-3 py-1.5 flex items-center justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">Lupa</span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onChangeZoom?.(-10)}
+                    className="w-6 h-6 rounded-md bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/20 cursor-pointer"
+                    aria-label="Zmenšit"
+                  >
+                    −
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeZoom?.('reset')}
+                    className="px-1.5 text-[11px] font-mono-tabular cursor-pointer"
+                    title="Obnovit 100 %"
+                  >
+                    {settings.zoomLevel || 100}%
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeZoom?.(10)}
+                    className="w-6 h-6 rounded-md bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/20 cursor-pointer"
+                    aria-label="Zvětšit"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-1 px-1 py-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const clean = stripTrackingParams(currentEntry.url, true).cleanUrl;
+                    navigator.clipboard?.writeText(clean).catch(() => {});
+                    setCopiedCleanUrl(true);
+                    setTimeout(() => setCopiedCleanUrl(false), 1500);
+                  }}
+                  className="py-1.5 px-1 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 flex flex-col items-center gap-1 text-[10px] cursor-pointer"
+                >
+                  {copiedCleanUrl ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedCleanUrl ? 'Zkopírováno' : 'Čistá URL'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPopover('none');
+                    onToggleReadingList?.();
+                  }}
+                  className="py-1.5 px-1 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 flex flex-col items-center gap-1 text-[10px] cursor-pointer"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>Ke čtení</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPopover('none');
+                    window.print();
+                  }}
+                  className="py-1.5 px-1 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 flex flex-col items-center gap-1 text-[10px] cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Tisk</span>
+                </button>
+              </div>
+              {onToggleFullscreen && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPopover('none');
+                    onToggleFullscreen();
+                  }}
+                  className="w-full px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 flex items-center justify-between cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Maximize2 className="w-3.5 h-3.5 text-slate-500" />
+                    Celá obrazovka
+                  </span>
+                  <span className="text-[11px] text-slate-400">F11</span>
+                </button>
+              )}
               <div className="my-1.5 border-t border-slate-100 dark:border-white/10" />
               <button
                 type="button"
@@ -872,6 +1165,7 @@ export function BrowserChrome({
               </div>
               <div className="grid grid-cols-2 gap-1 px-1 pb-1">
                 {[
+                  { url: RAVEN_MAIL_URL, label: 'Gmail', icon: Mail, color: 'text-red-500' },
                   { url: RAVEN_WEATHER_URL, label: 'Počasí', icon: CloudSun, color: 'text-amber-500' },
                   { url: RAVEN_AI_URL, label: 'Raven AI', icon: Sparkles, color: 'text-indigo-500' },
                   { url: RAVEN_CALENDAR_URL, label: 'Kalendář', icon: CalendarDays, color: 'text-rose-500' },
@@ -1265,6 +1559,74 @@ export function BrowserChrome({
           ))}
         </nav>
       )}
+      {/* Tab Right-Click Context Menu */}
+      {tabContext && (() => {
+        const target = tabs.find((t) => t.id === tabContext.tabId);
+        if (!target) return null;
+        return (
+          <div
+            role="menu"
+            style={{ left: tabContext.x, top: tabContext.y }}
+            onMouseDown={(e) => e.stopPropagation()}
+            className="fixed z-50 w-[200px] p-1.5 bg-white dark:bg-[#19162E] border border-slate-200 dark:border-white/12 rounded-xl shadow-2xl text-xs text-slate-900 dark:text-white"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                onTogglePinTab?.(target.id);
+                setTabContext(null);
+              }}
+              className="w-full px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 flex items-center gap-2 cursor-pointer"
+            >
+              <Pin className="w-3.5 h-3.5 text-slate-400" />
+              {target.pinned ? 'Odepnout panel' : 'Připnout panel'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onDuplicateTab?.(target.id);
+                setTabContext(null);
+              }}
+              className="w-full px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 flex items-center gap-2 cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5 text-slate-400" />
+              Duplikovat panel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onToggleMuteTab?.(target.id);
+                setTabContext(null);
+              }}
+              className="w-full px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 flex items-center gap-2 cursor-pointer"
+            >
+              {target.muted ? <Volume2 className="w-3.5 h-3.5 text-slate-400" /> : <VolumeX className="w-3.5 h-3.5 text-slate-400" />}
+              {target.muted ? 'Zapnout zvuk panelu' : 'Ztlumit panel'}
+            </button>
+            <div className="my-1 border-t border-slate-100 dark:border-white/10" />
+            <button
+              type="button"
+              onClick={() => {
+                onCloseOtherTabs?.(target.id);
+                setTabContext(null);
+              }}
+              className="w-full px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 flex items-center gap-2 cursor-pointer"
+            >
+              Zavřít ostatní panely
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onCloseTab(target.id);
+                setTabContext(null);
+              }}
+              className="w-full px-2.5 py-1.5 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400 flex items-center gap-2 cursor-pointer"
+            >
+              Zavřít panel
+            </button>
+          </div>
+        );
+      })()}
     </header>
   );
 }

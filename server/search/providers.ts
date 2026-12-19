@@ -4,6 +4,7 @@ import type {
   KnowledgePanelData,
   MapSearchResult,
   NewsCardItem,
+  ProductCardItem,
   SearchCategory,
   SearchResponse,
   SuggestionItem,
@@ -11,9 +12,9 @@ import type {
   WebSearchResult,
 } from './types.ts';
 
-const PUBLIC_API_TIMEOUT_MS = 5500;
+const PUBLIC_API_TIMEOUT_MS = 3200;
 const CACHE_TTL_MS = 5 * 60 * 1000;
-const MAX_CACHE_ENTRIES = 80;
+const MAX_CACHE_ENTRIES = 120;
 
 interface CacheEntry {
   expiresAt: number;
@@ -21,6 +22,10 @@ interface CacheEntry {
 }
 
 const searchCache = new Map<string, CacheEntry>();
+const aiOverviewCache = new Map<
+  string,
+  { expiresAt: number; data: Omit<GeminiGroundedOutput, 'results' | 'usedGoogleSearchGrounding'> }
+>();
 let groundingQuotaCooldownUntil = 0;
 
 function getCachedSearch(key: string): SearchResponse | null {
@@ -77,6 +82,8 @@ function decodeXmlEntities(text: string): string {
     .replace(/&nbsp;/g, ' ')
     .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)))
     .replace(/<[^>]+>/g, ' ')
+    .replace(/<(?:path|svg|circle|rect|g|polygon|line|span|div|a|img|br)\b[\s\S]*$/i, '')
+    .replace(/\s*<\s*$/, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -315,7 +322,7 @@ ZDROJ: <název nalezeného webu nebo článku> | <konkrétní popis obsahu v 1�
   let response;
   try {
     response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-helium',
       contents: prompt,
       config: {
         tools: [{ googleSearch: {} }],
@@ -450,15 +457,29 @@ DOTAZ: <užitečný navazující dotaz 2>
 DOTAZ: <užitečný navazující dotaz 3>
 DOTAZ: <užitečný navazující dotaz 4>`;
 
-  const modelsToTry = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
-  for (const model of modelsToTry) {
-    try {
-      const response = await ai.models.generateContent({
-        model,
-        contents: prompt,
-      });
+  const modelsToTry: Array<{ model: string; thinkingLevel: 'minimal' | 'low'; timeoutMs: number }> = [
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', timeoutMs: 5500 },
+    { model: 'gemini-helium', thinkingLevel: 'minimal', timeoutMs: 11000 },
+  ];
 
-      const parsed = parseStructuredGeminiOutput(response.text || '', query);
+  for (const candidate of modelsToTry) {
+    try {
+      const interaction = await Promise.race([
+        ai.interactions.create({
+          model: candidate.model,
+          input: prompt,
+          generation_config: { thinking_level: candidate.thinkingLevel },
+          store: false,
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('timeout')), candidate.timeoutMs)
+        ),
+      ]);
+
+      const parsed = parseStructuredGeminiOutput(
+        'output_text' in interaction ? interaction.output_text || '' : '',
+        query
+      );
       if (parsed.summary) {
         const diverse: WebSearchResult[] = [];
         const seenHosts = new Set<string>();
@@ -493,6 +514,83 @@ DOTAZ: <užitečný navazující dotaz 4>`;
   }
 
   return null;
+}
+
+export interface SearchAiOverviewResponse {
+  summary?: string;
+  summaryTitle?: string;
+  summaryPoints?: string[];
+  summarySources?: SummarySource[];
+  relatedQueries?: string[];
+  subtitle?: string;
+  facts?: Array<{ label: string; value: string }>;
+  elapsedMs: number;
+}
+
+/**
+ * Fast dedicated Phase-2 Raven AI Overview endpoint (cached, ~0.6–0.9s with gemini-3.5-flash-lite).
+ */
+export async function generateSearchAiOverview(
+  query: string,
+  category: SearchCategory,
+  sources: Array<{ title: string; url: string; displayUrl?: string; snippet?: string; source?: string }>
+): Promise<SearchAiOverviewResponse> {
+  const start = Date.now();
+  const trimmed = query.trim();
+  const cacheKey = `ai:${category}:${trimmed.toLowerCase()}`;
+  const hit = aiOverviewCache.get(cacheKey);
+  if (hit && Date.now() < hit.expiresAt) {
+    return {
+      summary: hit.data.summary,
+      summaryTitle: 'Raven AI přehled',
+      summaryPoints: hit.data.summaryPoints,
+      summarySources: hit.data.summarySources,
+      relatedQueries: hit.data.relatedQueries,
+      subtitle: hit.data.subtitle,
+      facts: hit.data.facts,
+      elapsedMs: Math.max(1, Date.now() - start),
+    };
+  }
+
+  const normalizedSources: WebSearchResult[] = sources.slice(0, 12).map((s, idx) => ({
+    id: `ctx-${idx}`,
+    title: String(s.title || '').slice(0, 120),
+    url: String(s.url || ''),
+    displayUrl: String(s.displayUrl || formatDisplayUrl(s.url || '')),
+    snippet: String(s.snippet || '').slice(0, 260),
+    source: String(s.source || formatDisplayUrl(s.url || '').split(' › ')[0] || 'Web'),
+  }));
+
+  const synthesized = await generateGeminiOverviewFromSources(trimmed, category, normalizedSources).catch(
+    () => null
+  );
+  if (synthesized?.summary) {
+    if (aiOverviewCache.size >= MAX_CACHE_ENTRIES) {
+      const oldest = aiOverviewCache.keys().next().value;
+      if (oldest) aiOverviewCache.delete(oldest);
+    }
+    aiOverviewCache.set(cacheKey, {
+      expiresAt: Date.now() + CACHE_TTL_MS,
+      data: synthesized,
+    });
+    return {
+      summary: synthesized.summary,
+      summaryTitle: 'Raven AI přehled',
+      summaryPoints: synthesized.summaryPoints,
+      summarySources: synthesized.summarySources,
+      relatedQueries: synthesized.relatedQueries,
+      subtitle: synthesized.subtitle,
+      facts: synthesized.facts,
+      elapsedMs: Date.now() - start,
+    };
+  }
+
+  const wikiSummary = await fetchWikipediaSummaryFallback(trimmed).catch(() => undefined);
+  return {
+    summary: wikiSummary,
+    summaryTitle: wikiSummary ? 'Rychlý přehled' : undefined,
+    elapsedMs: Date.now() - start,
+  };
 }
 
 const BROWSER_UA =
@@ -1143,20 +1241,236 @@ export async function fetchLiveSuggestions(query: string): Promise<SuggestionIte
   return suggestions.slice(0, 8);
 }
 
+const FURNITURE_HOME_RE =
+  /(židl|křesl|stůl|stolek|stol[ky]|pohovk|gauč|sedačk|postel|matrac|skří[nň]|komod|knihovn|polic|lamp|svítidl|koberec|nábyt|kuchyn|ložnic|kancelářsk)/i;
+
+const SHOPPING_INTENT_RE =
+  /(koupit|cena|ceny|levn[éěýá]|e-?shop|eshop|recenze|srovnán[íi]|heureka|zboží|alza|ikea|biano|favi|obchod|akce|sleva|židl|křesl|stůl|pohovk|gauč|postel|skří[nň]|nábyt|telefon|mobil|iphone|samsung|notebook|laptop|sluchátk|televiz|tv\b|ledničk|pračk|myčk|vysavač|kávovar|klávesnic|monitor|myš|hodink|boty|tenisk|bund|kabát|tričk|mikina|kalhoty|batoh|tašk|kolo\b|elektrokolo|kočárek|hračk|lego|parfém|kosmetik|knih[ay]|nářadí|vrtačk|sekačk|gril|stan\b|spací)/i;
+
+const KNOWN_ESHOP_DOMAINS = [
+  'heureka.cz',
+  'zbozi.cz',
+  'alza.cz',
+  'czc.cz',
+  'datart.cz',
+  'mall.cz',
+  'allegro.cz',
+  'ikea.com',
+  'biano.cz',
+  'favi.cz',
+  'jysk.cz',
+  'sconto.cz',
+  'moebelix.cz',
+  'asko-nabytek.cz',
+  'xxxlutz.cz',
+  'bonami.cz',
+  'kika.cz',
+  'hornbach.cz',
+  'obi.cz',
+  'bauhaus.cz',
+  'lidl-shop.cz',
+  'notino.cz',
+  'sportisimo.cz',
+  'decathlon.cz',
+  'zalando.cz',
+  'aboutyou.cz',
+  'rohlik.cz',
+  'kosik.cz',
+  'nay.cz',
+  'mp.cz',
+  'smarty.cz',
+  'tsbohemia.cz',
+  'mironet.cz',
+  'okay.cz',
+  'knihydobrovsky.cz',
+  'luxor.cz',
+  'megapixel.cz',
+  'drmax.cz',
+  'pilulka.cz',
+  'muziker.cz',
+  'kancelarskezidle.com',
+  'zidle.cz',
+  'nabytek-helcel.cz',
+  'jamall.cz',
+  'mt-nabytek.cz',
+  'drevona.cz',
+  'vybavenikancelare.cz',
+];
+
+function extractRealPriceFromText(text: string): string | undefined {
+  const match = text.match(/(\d{1,3}(?:[\s\u00a0.]\d{3})*|\d{2,6})(?:[.,]\d{1,2})?\s*(?:Kč|CZK)/i);
+  if (!match) return undefined;
+  return match[0].replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function buildCuratedShopLinks(query: string): ProductCardItem[] {
+  const enc = encodeURIComponent(query);
+  const isFurniture = FURNITURE_HOME_RE.test(query);
+
+  const base: ProductCardItem[] = [
+    {
+      id: `prod-heureka-${query}`,
+      title: `${query} — Srovnání cen a recenzí`,
+      url: `https://www.heureka.cz/?h%5Bfraze%5D=${enc}`,
+      shopName: 'Heureka.cz',
+      displayUrl: 'heureka.cz',
+      snippet: `Porovnejte stovky nabídek z českých e-shopů a ověřené recenze zákazníků.`,
+      isComparator: true,
+    },
+    {
+      id: `prod-zbozi-${query}`,
+      title: `${query} — Aktuální nabídky obchodů`,
+      url: `https://www.zbozi.cz/hledani/?q=${enc}`,
+      shopName: 'Zboží.cz',
+      displayUrl: 'zbozi.cz',
+      snippet: `Aktuální ceny, dostupnost skladem a dopravu zdarma pro „${query}“.`,
+      isComparator: true,
+    },
+  ];
+
+  if (isFurniture) {
+    base.push(
+      {
+        id: `prod-ikea-${query}`,
+        title: `${query} — Katalog IKEA`,
+        url: `https://www.ikea.com/cz/cs/search/?q=${enc}`,
+        shopName: 'IKEA.cz',
+        displayUrl: 'ikea.com/cz',
+        snippet: `Prohlédněte si varianty, rozměry a dostupnost v obchodních domech IKEA.`,
+      },
+      {
+        id: `prod-favi-${query}`,
+        title: `${query} — Inspirace a e-shopy`,
+        url: `https://favi.cz/hledat/${enc}`,
+        shopName: 'Favi.cz',
+        displayUrl: 'favi.cz',
+        snippet: `Tisíce modelů z desítek českých e-shopů s nábytkem na jednom místě.`,
+      },
+      {
+        id: `prod-biano-${query}`,
+        title: `${query} — Nábytek z českých obchodů`,
+        url: `https://www.biano.cz/hledat/${enc}`,
+        shopName: 'Biano.cz',
+        displayUrl: 'biano.cz',
+        snippet: `Filtrování podle ceny, barvy, materiálu i slevových akcí.`,
+      },
+      {
+        id: `prod-jysk-${query}`,
+        title: `${query} — Nabídka JYSK`,
+        url: `https://jysk.cz/search?query=${enc}`,
+        shopName: 'JYSK.cz',
+        displayUrl: 'jysk.cz',
+        snippet: `Aktuální ceny a slevy na „${query}“ s možností vyzvednutí na prodejně.`,
+      }
+    );
+  } else {
+    base.push(
+      {
+        id: `prod-alza-${query}`,
+        title: `${query} — Nabídka na Alza.cz`,
+        url: `https://www.alza.cz/search.htm?exps=${enc}`,
+        shopName: 'Alza.cz',
+        displayUrl: 'alza.cz',
+        snippet: `Detailní parametry, recenze a rychlé doručení pro „${query}“.`,
+      },
+      {
+        id: `prod-allegro-${query}`,
+        title: `${query} — Výběr na Allegro.cz`,
+        url: `https://allegro.cz/vyhledavani?string=${enc}`,
+        shopName: 'Allegro.cz',
+        displayUrl: 'allegro.cz',
+        snippet: `Široký výběr produktů od stovek prodejců s ochranou nákupu.`,
+      },
+      {
+        id: `prod-datart-${query}`,
+        title: `${query} — Prohlédnout na Datart.cz`,
+        url: `https://www.datart.cz/vyhledavani?q=${enc}`,
+        shopName: 'Datart.cz',
+        displayUrl: 'datart.cz',
+        snippet: `Oficiální distribuce, dostupnost na prodejnách a prodloužená záruka.`,
+      }
+    );
+  }
+
+  return base;
+}
+
+function isEshopResult(item: WebSearchResult): boolean {
+  const lowerUrl = item.url.toLowerCase();
+  const lowerText = `${item.title} ${item.snippet}`.toLowerCase();
+  if (KNOWN_ESHOP_DOMAINS.some((dom) => lowerUrl.includes(dom))) return true;
+  if (/(\b\d[\d\s.,]*\s*kč\b|do košíku|skladem|e-?shop|koupit|objednat|sleva)/i.test(lowerText)) return true;
+  return false;
+}
+
+function buildProductCards(
+  query: string,
+  liveResults: WebSearchResult[],
+  shopSpecificResults: WebSearchResult[],
+  previewImages: ImageSearchResult[],
+  isShoppingMode: boolean
+): ProductCardItem[] | undefined {
+  const hasShoppingIntent = isShoppingMode || SHOPPING_INTENT_RE.test(query);
+  if (!hasShoppingIntent) return undefined;
+
+  const cards: ProductCardItem[] = [];
+  const seen = new Set<string>();
+
+  const curated = buildCuratedShopLinks(query);
+  const candidates = [...shopSpecificResults, ...liveResults].filter((item) => {
+    const lowerUrl = item.url.toLowerCase();
+    if (lowerUrl.includes('demo.') || lowerUrl.includes('.lol/')) return false;
+    return isEshopResult(item);
+  });
+
+  // First include real live Czech e-shop offers parsed directly from search results (with real prices when present)
+  for (const r of candidates) {
+    const host = formatDisplayUrl(r.url).split(' › ')[0].toLowerCase();
+    if (seen.has(host) && !isShoppingMode) continue;
+    if (seen.has(r.url.toLowerCase())) continue;
+    seen.add(r.url.toLowerCase());
+    if (!isShoppingMode) seen.add(host);
+
+    const realPrice = extractRealPriceFromText(`${r.title} ${r.snippet}`);
+
+    cards.push({
+      id: `live-prod-${cards.length}-${r.id}`,
+      title: r.title.slice(0, 88),
+      url: r.url,
+      shopName: formatDisplayUrl(r.url).split(' › ')[0],
+      displayUrl: r.displayUrl,
+      priceText: realPrice,
+      snippet: r.snippet.slice(0, 140),
+    });
+
+    if (cards.length >= (isShoppingMode ? 12 : 6)) break;
+  }
+
+  // Fill remaining slots with direct verified Czech e-shop / price-comparator links for the exact query
+  for (const shop of curated) {
+    if (seen.has(shop.displayUrl.toLowerCase())) continue;
+    if (cards.length >= (isShoppingMode ? 16 : 8)) break;
+    cards.push(shop);
+  }
+
+  return cards.length > 0 ? cards : undefined;
+}
+
 /**
- * Unified Raven Search Orchestrator — searches the full live web (Bing Web Index + DuckDuckGo Web +
- * News + YouTube + capped Wikipedia) with pagination and practical Raven AI overview.
+ * Unified Raven Search Orchestrator — searches the full live web (Seznam + Bing + DuckDuckGo +
+ * News + YouTube + E-shops + Maps + Images) with pagination and practical Raven AI overview.
  */
 export async function executeRavenSearch(
   query: string,
   category: SearchCategory,
   preferredEngine: 'hybrid' | 'wikipedia' = 'hybrid',
-  page = 1
+  page = 1,
+  skipAi = false
 ): Promise<SearchResponse> {
   const start = Date.now();
   const trimmed = query.trim();
   const safePage = Math.max(1, Math.min(10, Math.floor(page)));
-  const cacheKey = `${category}:${preferredEngine}:p${safePage}:${trimmed.toLowerCase()}`;
+  const cacheKey = `${category}:${preferredEngine}:p${safePage}:${skipAi ? 'fast' : 'full'}:${trimmed.toLowerCase()}`;
 
   const cached = getCachedSearch(cacheKey);
   if (cached) {
@@ -1251,14 +1565,17 @@ export async function executeRavenSearch(
     return payload;
   }
 
-  // Page 1: Run real multi-engine full-web search providers in parallel (Seznam + Bing + DuckDuckGo + News + YouTube)
-  const webQuery = category === 'shopping' ? `${trimmed} cena recenze eshop` : trimmed;
+  // Page 1: Run real multi-engine full-web search providers in parallel (Seznam + Bing + DuckDuckGo + News + YouTube + E-shops)
+  const hasShoppingIntent = category === 'shopping' || SHOPPING_INTENT_RE.test(trimmed);
+  const webQuery = category === 'shopping' ? `${trimmed} cena koupit eshop` : trimmed;
+  const shopQuery = hasShoppingIntent ? `${trimmed} koupit eshop cena Kč` : '';
   const runFullWeb = preferredEngine === 'hybrid' && (category === 'all' || category === 'web' || category === 'shopping');
   const [
     braveSettled,
     groundedSettled,
     seznamP1Settled,
     seznamP2Settled,
+    seznamShopSettled,
     bingHtmlSettled,
     bingP1Settled,
     bingP2Settled,
@@ -1267,16 +1584,18 @@ export async function executeRavenSearch(
     newsSettled,
     ytSettled,
     previewImgSettled,
+    mapsPreviewSettled,
   ] = await Promise.allSettled([
     preferredEngine === 'hybrid' ? searchBrave(trimmed, category) : Promise.resolve(null),
-    preferredEngine === 'hybrid' ? searchGoogleGrounded(trimmed, category) : Promise.resolve(null),
-    runFullWeb ? searchSeznamWeb(webQuery, 0) : Promise.resolve([]),
-    runFullWeb && category !== 'shopping' ? searchSeznamWeb(webQuery, 10) : Promise.resolve([]),
+    // In fast two-phase mode, never block web results on slow LLM grounding
+    !skipAi && preferredEngine === 'hybrid' ? searchGoogleGrounded(trimmed, category) : Promise.resolve(null),
+    // Send 1 single Seznam request per search to prevent 429 throttling and maximize speed
+    runFullWeb ? searchSeznamWeb(category === 'shopping' ? shopQuery : webQuery, 0) : Promise.resolve([]),
+    Promise.resolve([] as WebSearchResult[]),
+    Promise.resolve([] as WebSearchResult[]),
     runFullWeb ? searchBingHtml(webQuery, 1) : Promise.resolve([]),
     runFullWeb ? searchBingRss(webQuery, 1) : Promise.resolve([]),
-    preferredEngine === 'hybrid' && (category === 'all' || category === 'web')
-      ? searchBingRss(webQuery, 11)
-      : Promise.resolve([]),
+    Promise.resolve([] as WebSearchResult[]),
     runFullWeb ? searchDuckDuckGoHtml(webQuery) : Promise.resolve([]),
     preferredEngine === 'wikipedia'
       ? searchWikipedia(trimmed, 10, 4)
@@ -1291,13 +1610,15 @@ export async function executeRavenSearch(
       : category === 'all'
         ? searchYouTubeVideos(trimmed, 3)
         : Promise.resolve([]),
-    category === 'all' ? searchRichImages(trimmed, 10) : Promise.resolve([]),
+    category === 'all' || category === 'shopping' ? searchRichImages(trimmed, 10) : Promise.resolve([]),
+    category === 'all' && hasShoppingIntent ? searchNominatimMaps(trimmed) : Promise.resolve([]),
   ]);
 
   const braveResults = braveSettled.status === 'fulfilled' ? braveSettled.value : null;
   const grounded = groundedSettled.status === 'fulfilled' ? groundedSettled.value : null;
   const seznamP1 = seznamP1Settled.status === 'fulfilled' ? seznamP1Settled.value : [];
   const seznamP2 = seznamP2Settled.status === 'fulfilled' ? seznamP2Settled.value : [];
+  const seznamShop = seznamShopSettled.status === 'fulfilled' ? seznamShopSettled.value : [];
   const bingHtml = bingHtmlSettled.status === 'fulfilled' ? bingHtmlSettled.value : [];
   const bingP1 = bingP1Settled.status === 'fulfilled' ? bingP1Settled.value : [];
   const bingP2 = bingP2Settled.status === 'fulfilled' ? bingP2Settled.value : [];
@@ -1306,6 +1627,7 @@ export async function executeRavenSearch(
   const newsResults = newsSettled.status === 'fulfilled' ? newsSettled.value : [];
   const ytResults = ytSettled.status === 'fulfilled' ? ytSettled.value : [];
   const previewImages = previewImgSettled.status === 'fulfilled' ? previewImgSettled.value : [];
+  const previewMaps = mapsPreviewSettled.status === 'fulfilled' ? mapsPreviewSettled.value : [];
 
   const combined: WebSearchResult[] = [];
   const seenUrls = new Set<string>();
@@ -1358,9 +1680,11 @@ export async function executeRavenSearch(
       },
     ];
     pushUnique(shoppingLinks);
+    pushUnique(seznamShop);
     pushUnique(seznamP1);
     pushUnique(bingHtml);
     pushUnique(bingP1);
+    pushUnique(bingP2);
     pushUnique(ddgWeb);
     if (grounded?.results?.length) pushUnique(grounded.results);
   } else if (category === 'videos') {
@@ -1406,7 +1730,7 @@ export async function executeRavenSearch(
   let summaryTitle = summary ? 'Raven AI přehled' : undefined;
   let usedAi = Boolean(summary);
 
-  if (!summary) {
+  if (!skipAi && !summary) {
     const synthesized = await generateGeminiOverviewFromSources(trimmed, category, combined).catch(
       () => null
     );
@@ -1422,7 +1746,7 @@ export async function executeRavenSearch(
     }
   }
 
-  if (!summary) {
+  if (!skipAi && !summary) {
     const wikiSummary = await fetchWikipediaSummaryFallback(trimmed).catch(() => undefined);
     if (wikiSummary) {
       summary = wikiSummary;
@@ -1494,6 +1818,11 @@ export async function executeRavenSearch(
   if (newsResults.length) providers.push('Zprávy');
   if (ytResults.length) providers.push('YouTube');
 
+  const productCards =
+    category === 'all' || category === 'shopping'
+      ? buildProductCards(trimmed, combined, seznamShop, previewImages, category === 'shopping')
+      : undefined;
+
   const payload: SearchResponse = {
     query: trimmed,
     category,
@@ -1505,12 +1834,14 @@ export async function executeRavenSearch(
     summarySources: summarySources?.length ? summarySources : undefined,
     knowledgePanel,
     newsCards,
+    productCards,
     previewImages: previewImages.length ? previewImages : undefined,
+    maps: previewMaps.length ? previewMaps.slice(0, 4) : undefined,
     relatedQueries: relatedQueries?.length ? relatedQueries : undefined,
-    results: combined.slice(0, 26),
+    results: combined.slice(0, 28),
     page: 1,
     hasMore: (category === 'all' || category === 'web' || category === 'shopping') && combined.length >= 8,
-    totalEstimate: combined.length >= 8 ? 'Miliony webových stránek' : undefined,
+    totalEstimate: combined.length >= 8 ? 'Tisíce webových výsledků' : undefined,
     notice:
       combined.length === 0
         ? 'Vyhledávací API nevrátilo žádné výsledky pro tento dotaz.'

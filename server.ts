@@ -7,13 +7,20 @@ import { createServer as createViteServer } from 'vite';
 import {
   executeRavenSearch,
   fetchLiveSuggestions,
+  generateSearchAiOverview,
   getConfiguredProviders,
 } from './server/search/providers.ts';
 import type { SearchCategory } from './server/search/types.ts';
 import { fetchReaderView } from './server/search/readerView.ts';
 import { inspectExternalUrl } from './server/search/urlSafety.ts';
 import { buildProxyErrorHtml, fetchProxiedWebPage } from './server/search/webProxy.ts';
-import { chatWithRavenAi, translateWithRaven } from './server/ai/ravenAi.ts';
+import {
+  chatWithRavenAi,
+  streamChatWithRavenAi,
+  translateWithRaven,
+  type RavenAiMode,
+} from './server/ai/ravenAi.ts';
+import { fetchNeutralNews, type NeutralNewsCategory } from './server/news/newsService.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -56,13 +63,14 @@ async function startServer() {
     });
   });
 
-  // Live search endpoint (with multi-page web results pagination)
+  // Live search endpoint (with fast two-phase ai=0 mode & pagination)
   app.get('/api/search', async (req, res) => {
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     const rawCat = typeof req.query.category === 'string' ? req.query.category : 'all';
     const rawEngine = typeof req.query.engine === 'string' ? req.query.engine : 'hybrid';
     const rawPage = Number(req.query.page) || 1;
     const page = Math.max(1, Math.min(10, Math.floor(rawPage)));
+    const skipAi = req.query.ai === '0';
 
     if (!q || q.length > 300) {
       res.status(400).json({ error: 'Zadejte platný vyhledávací dotaz (1–300 znaků).' });
@@ -75,7 +83,7 @@ async function startServer() {
     const engine = rawEngine === 'wikipedia' ? 'wikipedia' : 'hybrid';
 
     try {
-      const data = await executeRavenSearch(q, category, engine, page);
+      const data = await executeRavenSearch(q, category, engine, page, skipAi);
       res.json(data);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Chyba při komunikaci s vyhledávacím API.';
@@ -86,20 +94,80 @@ async function startServer() {
     }
   });
 
+  // Fast Phase-2 Raven AI Overview synthesis over already-loaded live sources
+  app.post('/api/search/ai-overview', async (req, res) => {
+    const q = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
+    const rawCat = typeof req.body?.category === 'string' ? req.body.category : 'all';
+    const sources = Array.isArray(req.body?.sources) ? req.body.sources : [];
+
+    if (!q || q.length > 300) {
+      res.status(400).json({ error: 'Chybí platný dotaz.' });
+      return;
+    }
+
+    const category: SearchCategory = VALID_CATEGORIES.has(rawCat as SearchCategory)
+      ? (rawCat as SearchCategory)
+      : 'all';
+
+    try {
+      const overview = await generateSearchAiOverview(q, category, sources);
+      res.json(overview);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'AI přehled momentálně není dostupný.';
+      res.status(502).json({ error: message });
+    }
+  });
+
   // Raven AI multi-turn chat endpoint (server-side only, strict Raven Team identity)
   app.post('/api/ai/chat', async (req, res) => {
     const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+    const mode: RavenAiMode = req.body?.mode === 'smart' ? 'smart' : 'fast';
     if (messages.length === 0) {
       res.status(400).json({ error: 'Chybí zpráva pro Raven AI.' });
       return;
     }
 
     try {
-      const result = await chatWithRavenAi(messages);
+      const result = await chatWithRavenAi(messages, mode);
       res.json(result);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Raven AI momentálně neodpovídá.';
       res.status(502).json({ error: message });
+    }
+  });
+
+  // Raven AI streaming SSE endpoint (first token in ~450 ms!)
+  app.post('/api/ai/chat/stream', async (req, res) => {
+    const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+    const mode: RavenAiMode = req.body?.mode === 'smart' ? 'smart' : 'fast';
+    if (messages.length === 0) {
+      res.status(400).json({ error: 'Chybí zpráva pro Raven AI.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const sendEvent = (payload: unknown) => {
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      }
+    };
+
+    try {
+      await streamChatWithRavenAi(messages, mode, {
+        onDelta: (delta) => sendEvent({ type: 'delta', text: delta }),
+        onDone: (fullReply, modeUsed) => sendEvent({ type: 'done', reply: fullReply, modeUsed }),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Raven AI momentálně neodpovídá.';
+      sendEvent({ type: 'error', error: message });
+    } finally {
+      if (!res.writableEnded) {
+        res.end();
+      }
     }
   });
 
@@ -120,6 +188,31 @@ async function startServer() {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Překlad se nezdařil.';
       res.status(502).json({ error: message });
+    }
+  });
+
+  // Neutral Czech & World news endpoint (strictly excludes political/war articles)
+  const VALID_NEWS_CATS = new Set<NeutralNewsCategory>([
+    'all',
+    'svet',
+    'veda',
+    'doprava',
+    'sport',
+    'kultura',
+    'priroda',
+    'cestovani',
+  ]);
+  app.get('/api/news', async (req, res) => {
+    const rawCat = typeof req.query.category === 'string' ? req.query.category : 'all';
+    const category: NeutralNewsCategory = VALID_NEWS_CATS.has(rawCat as NeutralNewsCategory)
+      ? (rawCat as NeutralNewsCategory)
+      : 'all';
+    const rawLimit = Number(req.query.limit) || 36;
+    try {
+      const payload = await fetchNeutralNews(category, rawLimit);
+      res.json(payload);
+    } catch {
+      res.status(502).json({ error: 'Nepodařilo se načíst aktuální zprávy.' });
     }
   });
 

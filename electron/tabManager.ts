@@ -1,6 +1,11 @@
 import { BrowserWindow, WebContentsView, app, session, shell } from 'electron';
 import type { Session } from 'electron';
 import path from 'node:path';
+import {
+  buildCleanChromeUserAgent,
+  isGoogleSessionUrl,
+  shouldAllowAuthPopup,
+} from './sessionPolicy.ts';
 import { isAllowedNavigationUrl, shouldBlockTrackerRequest } from './trackerBlocker.ts';
 
 export interface ViewportBounds {
@@ -34,6 +39,7 @@ export class ChromiumTabManager {
   private readonly tabs = new Map<string, ManagedTabView>();
   private readonly downloadPathsById = new Map<string, string>();
   private readonly configuredSessions = new WeakSet<Session>();
+  private readonly cleanUserAgent: string;
   private activeTabId: string | null = null;
   private bounds: ViewportBounds = { x: 0, y: 84, width: 1280, height: 720 };
   private isVisible = false;
@@ -51,6 +57,8 @@ export class ChromiumTabManager {
 
   constructor(mainWindow: BrowserWindow) {
     this.mainWindow = mainWindow;
+    this.cleanUserAgent = buildCleanChromeUserAgent(app.userAgentFallback || '');
+    app.userAgentFallback = this.cleanUserAgent;
     this.configureSession(session.fromPartition('persist:raven-main'), false);
     this.configureSession(session.fromPartition('raven-anonymous'), true);
   }
@@ -75,6 +83,9 @@ export class ChromiumTabManager {
   private configureSession(ses: Session, isAnonymous: boolean) {
     if (this.configuredSessions.has(ses)) return;
     this.configuredSessions.add(ses);
+
+    // Use a clean Chromium User-Agent so Google Accounts / Gmail accept sign-in natively
+    ses.setUserAgent(this.cleanUserAgent);
 
     // 1. Native Chromium Network Tracker Blocker
     ses.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
@@ -163,11 +174,31 @@ export class ChromiumTabManager {
     });
 
     const wc = view.webContents;
+    wc.setUserAgent(this.cleanUserAgent);
 
-    // Native popup policy: block unsolicited popups, route user-initiated links into a new Raven tab
+    // Allow HTTPS OAuth / Google Sign-In popups in the same persistent session partition
+    // so window.opener completes SSO and Gmail stays logged in across restarts.
     wc.setWindowOpenHandler(({ url, disposition }) => {
       if (!isAllowedNavigationUrl(url)) {
         return { action: 'deny' };
+      }
+      if (shouldAllowAuthPopup(url)) {
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            width: 520,
+            height: 680,
+            autoHideMenuBar: true,
+            title: 'Přihlášení — Raven',
+            webPreferences: {
+              partition,
+              nodeIntegration: false,
+              contextIsolation: true,
+              sandbox: true,
+              webSecurity: true,
+            },
+          },
+        };
       }
       if (
         this.privacy.permissions.popups === 'block' &&
@@ -182,6 +213,9 @@ export class ChromiumTabManager {
     });
 
     const emitNavState = (url: string) => {
+      if (!isAnonymous && isGoogleSessionUrl(url)) {
+        session.fromPartition('persist:raven-main').cookies.flushStore().catch(() => {});
+      }
       this.sendToUi('raven:tab:state', {
         tabId,
         url,
@@ -318,7 +352,12 @@ export class ChromiumTabManager {
     return true;
   }
 
+  public async flushPersistentCookies() {
+    await session.fromPartition('persist:raven-main').cookies.flushStore().catch(() => {});
+  }
+
   public destroyAll() {
+    this.flushPersistentCookies().catch(() => {});
     for (const tabId of Array.from(this.tabs.keys())) {
       this.closeTab(tabId);
     }

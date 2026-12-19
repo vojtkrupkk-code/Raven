@@ -23,6 +23,7 @@ import {
   buildSearchUrl,
   formatDomain,
   RAVEN_HOME_URL,
+  RAVEN_MAIL_URL,
   RAVEN_SETTINGS_URL,
 } from '../core/urlUtils';
 
@@ -647,11 +648,25 @@ export function WebPageView({
           </p>
 
           <div className="mt-6 flex flex-wrap items-center gap-2.5">
+            {interactiveApp?.id === 'gmail' && (
+              <button
+                type="button"
+                onClick={() => onNavigate(RAVEN_MAIL_URL, 'Gmail')}
+                className="px-5 py-2.5 text-sm font-medium text-white bg-[#5B4CE6] hover:bg-[#4E3FD9] rounded-full inline-flex items-center gap-2 shadow-sm transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Mail className="w-4 h-4" />
+                Otevřít Gmail přímo v Ravenu
+              </button>
+            )}
             <a
               href={url}
               target="_blank"
               rel="noopener noreferrer"
-              className="px-5 py-2.5 text-sm font-medium text-white bg-[#4338CA] hover:bg-[#3730A3] rounded-full inline-flex items-center gap-2 shadow-sm transition-colors whitespace-nowrap"
+              className={`px-5 py-2.5 text-sm font-medium rounded-full inline-flex items-center gap-2 shadow-sm transition-colors whitespace-nowrap ${
+                interactiveApp?.id === 'gmail'
+                  ? 'text-slate-700 dark:text-slate-100 bg-white/85 dark:bg-white/10 border border-white/80 dark:border-white/15 hover:bg-white'
+                  : 'text-white bg-[#4338CA] hover:bg-[#3730A3]'
+              }`}
             >
               Otevřít reálnou stránku {interactiveApp ? interactiveApp.name : domain}
               <ExternalLink className="w-4 h-4" />

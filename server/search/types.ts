@@ -57,6 +57,18 @@ export interface NewsCardItem {
   thumbnailUrl?: string;
 }
 
+export interface ProductCardItem {
+  id: string;
+  title: string;
+  url: string;
+  shopName: string;
+  displayUrl: string;
+  priceText?: string;
+  snippet?: string;
+  thumbnailUrl?: string;
+  isComparator?: boolean;
+}
+
 export interface SearchResponse {
   query: string;
   category: SearchCategory;
@@ -68,6 +80,7 @@ export interface SearchResponse {
   summarySources?: SummarySource[];
   knowledgePanel?: KnowledgePanelData;
   newsCards?: NewsCardItem[];
+  productCards?: ProductCardItem[];
   previewImages?: ImageSearchResult[];
   relatedQueries?: string[];
   results: WebSearchResult[];

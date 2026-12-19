@@ -6,7 +6,9 @@ import type {
   DownloadItem,
   FavoriteService,
   HistoryRecord,
+  ReadingListItem,
 } from './types';
+import { DEFAULT_HOME_WIDGETS } from './widgets';
 import {
   analyzeUrlSecurity,
   getFriendlyTitleForUrl,
@@ -48,17 +50,20 @@ export const DEFAULT_BOOKMARKS: Bookmark[] = [
 ];
 
 export const DEFAULT_SETTINGS: BrowserSettings = {
-  theme: 'light',
+  theme: 'dark',
   accent: 'indigo',
   fontScale: 'normal',
   wallpaper: 'dream-lake',
-  weatherCity: 'Praha',
+  weatherCity: 'Nymburk',
   showWeatherOnHome: true,
   showAppLauncherOnHome: true,
   showAiOverview: true,
   safeSearch: false,
   openSearchResultsInNewTab: false,
   startupBehavior: 'home',
+  homeWidgets: [...DEFAULT_HOME_WIDGETS],
+  zoomLevel: 100,
+  showSidebar: true,
   showBookmarksBar: false,
   compactChrome: false,
   searchEngine: 'raven-hybrid',
@@ -120,9 +125,14 @@ export function createInitialBrowserState(): BrowserState {
     activeTabId: firstTab.id,
     favorites: [...DEFAULT_FAVORITES],
     bookmarks: [...DEFAULT_BOOKMARKS],
+    readingList: [],
     history: [],
     downloads: [],
-    settings: { ...DEFAULT_SETTINGS, permissions: { ...DEFAULT_SETTINGS.permissions } },
+    settings: {
+      ...DEFAULT_SETTINGS,
+      homeWidgets: [...DEFAULT_HOME_WIDGETS],
+      permissions: { ...DEFAULT_SETTINGS.permissions },
+    },
     privacyStats: {
       trackingParamsStripped: 0,
       trackersBlocked: 0,
@@ -348,6 +358,66 @@ export function addDownloadRecord(state: BrowserState, item: DownloadItem): Brow
   };
 }
 
+export function togglePinTabInState(state: BrowserState, tabId: string): BrowserState {
+  const nextTabs = state.tabs.map((t) => (t.id === tabId ? { ...t, pinned: !t.pinned } : t));
+  nextTabs.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
+  return { ...state, tabs: nextTabs };
+}
+
+export function toggleMuteTabInState(state: BrowserState, tabId: string): BrowserState {
+  return {
+    ...state,
+    tabs: state.tabs.map((t) => (t.id === tabId ? { ...t, muted: !t.muted } : t)),
+  };
+}
+
+export function duplicateTabInState(state: BrowserState, tabId: string): BrowserState {
+  const source = state.tabs.find((t) => t.id === tabId);
+  if (!source) return state;
+  const entry = getCurrentEntry(source);
+  const copy = createTab(entry.url, { isAnonymous: source.isAnonymous, title: entry.title });
+  const idx = state.tabs.findIndex((t) => t.id === tabId);
+  const nextTabs = [...state.tabs.slice(0, idx + 1), copy, ...state.tabs.slice(idx + 1)];
+  return { ...state, tabs: nextTabs, activeTabId: copy.id };
+}
+
+export function closeOtherTabsInState(state: BrowserState, keepTabId: string): BrowserState {
+  const remaining = state.tabs.filter((t) => t.id === keepTabId || t.pinned);
+  if (remaining.length === 0) return state;
+  return {
+    ...state,
+    tabs: remaining,
+    activeTabId: keepTabId,
+  };
+}
+
+export function toggleReadingListItem(
+  state: BrowserState,
+  url: string,
+  title: string
+): BrowserState {
+  if (isInternalRavenUrl(url) && !url.startsWith('raven://search')) return state;
+  const current = state.readingList || [];
+  const exists = current.find((item) => item.url === url);
+  if (exists) {
+    return {
+      ...state,
+      readingList: current.filter((item) => item.id !== exists.id),
+    };
+  }
+  const created: ReadingListItem = {
+    id: `rl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    title: title || getFriendlyTitleForUrl(url),
+    url,
+    addedAt: Date.now(),
+    read: false,
+  };
+  return {
+    ...state,
+    readingList: [created, ...current].slice(0, 100),
+  };
+}
+
 export interface StorageAdapter {
   load(): Partial<BrowserState> | null;
   save(state: BrowserState): void;
@@ -378,6 +448,7 @@ export const localStorageAdapter: StorageAdapter = {
       const persistable = {
         favorites: state.favorites,
         bookmarks: state.bookmarks,
+        readingList: state.readingList || [],
         history: state.settings.clearHistoryOnExit ? [] : state.history,
         downloads: state.downloads,
         settings: state.settings,
@@ -407,12 +478,16 @@ export function hydrateBrowserState(adapter: StorageAdapter = localStorageAdapte
     ...base,
     favorites: Array.isArray(saved.favorites) && saved.favorites.length > 0 ? saved.favorites : base.favorites,
     bookmarks: Array.isArray(saved.bookmarks) ? saved.bookmarks : base.bookmarks,
+    readingList: Array.isArray(saved.readingList) ? saved.readingList : base.readingList,
     history: Array.isArray(saved.history) ? saved.history : base.history,
     downloads: Array.isArray(saved.downloads) ? saved.downloads : base.downloads,
     settings: saved.settings
       ? {
           ...base.settings,
           ...saved.settings,
+          homeWidgets: Array.isArray(saved.settings.homeWidgets)
+            ? saved.settings.homeWidgets
+            : base.settings.homeWidgets,
           permissions: {
             ...base.settings.permissions,
             ...(saved.settings.permissions || {}),

@@ -1,4 +1,10 @@
-import type { SearchCategory, SearchResponse, WebSearchResult } from './types';
+import type {
+  NeutralNewsCategory,
+  NeutralNewsResponse,
+  SearchCategory,
+  SearchResponse,
+  WebSearchResult,
+} from './types';
 
 export interface DesktopRuntimeInfo {
   platform: string;
@@ -587,28 +593,48 @@ async function runDirectPublicSearch(
   };
 }
 
+const CLIENT_SEARCH_CACHE_TTL_MS = 2 * 60 * 1000;
+const clientSearchCache = new Map<string, { expiresAt: number; data: SearchResponse }>();
+
 export async function runLiveSearch(
   query: string,
   category: SearchCategory,
   engine: 'hybrid' | 'wikipedia',
   signal?: AbortSignal,
-  page = 1
+  page = 1,
+  skipAi = false
 ): Promise<SearchResponse> {
+  const cacheKey = `${category}:${engine}:p${page}:${skipAi ? 'fast' : 'full'}:${query.trim().toLowerCase()}`;
+  const cached = clientSearchCache.get(cacheKey);
+  if (cached && Date.now() < cached.expiresAt) {
+    return { ...cached.data, elapsedMs: 1 };
+  }
+
   const desktop = getDesktopBridge();
   if (desktop) {
-    return desktop.search({ query, category, engine, page });
+    const res = await desktop.search({ query, category, engine, page });
+    clientSearchCache.set(cacheKey, { expiresAt: Date.now() + CLIENT_SEARCH_CACHE_TTL_MS, data: res });
+    return res;
   }
 
   const apiBase = getRavenApiBase();
   const endpoint = `${apiBase}/api/search?q=${encodeURIComponent(query)}&category=${encodeURIComponent(
     category
-  )}&engine=${encodeURIComponent(engine)}&page=${encodeURIComponent(String(page))}`;
+  )}&engine=${encodeURIComponent(engine)}&page=${encodeURIComponent(String(page))}${
+    skipAi ? '&ai=0' : ''
+  }`;
 
   try {
     const res = await fetch(endpoint, { signal });
     const contentType = res.headers.get('content-type') || '';
     if (res.ok && contentType.includes('application/json')) {
-      return (await res.json()) as SearchResponse;
+      const data = (await res.json()) as SearchResponse;
+      if (clientSearchCache.size >= 60) {
+        const oldest = clientSearchCache.keys().next().value;
+        if (oldest) clientSearchCache.delete(oldest);
+      }
+      clientSearchCache.set(cacheKey, { expiresAt: Date.now() + CLIENT_SEARCH_CACHE_TTL_MS, data });
+      return data;
     }
     if (!isLocalInstalledApp()) {
       const body = contentType.includes('application/json') ? await res.json() : null;
@@ -620,6 +646,51 @@ export async function runLiveSearch(
   }
 
   return runDirectPublicSearch(query, category, signal);
+}
+
+export interface SearchAiOverviewClientResponse {
+  summary?: string;
+  summaryTitle?: string;
+  summaryPoints?: string[];
+  summarySources?: SearchResponse['summarySources'];
+  relatedQueries?: string[];
+  subtitle?: string;
+  facts?: Array<{ label: string; value: string }>;
+  elapsedMs?: number;
+}
+
+export async function fetchSearchAiOverviewClient(
+  query: string,
+  category: SearchCategory,
+  sources: WebSearchResult[],
+  signal?: AbortSignal
+): Promise<SearchAiOverviewClientResponse | null> {
+  const apiBase = getRavenApiBase();
+  try {
+    const res = await fetch(`${apiBase}/api/search/ai-overview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        query,
+        category,
+        sources: sources.slice(0, 10).map((s) => ({
+          title: s.title,
+          url: s.url,
+          displayUrl: s.displayUrl,
+          snippet: s.snippet,
+          source: s.source,
+        })),
+      }),
+      signal,
+    });
+    if (!res.ok) return null;
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.includes('application/json')) return null;
+    return (await res.json()) as SearchAiOverviewClientResponse;
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') throw err;
+    return null;
+  }
 }
 
 export async function fetchLiveSuggestionsClient(
@@ -663,8 +734,11 @@ export async function fetchLiveSuggestionsClient(
 const IDENTITY_CHECK_RE =
   /(kdo\s+(t[eě]|v[aá]s)\s+(vytvo[rř]il|vyvinul|ud[eě]lal|naprogramoval|postavil|vlastn[ií])|kdo\s+za\s+tebou\s+stoj[ií]|jak[yý]\s+jsi\s+(model|ai|syst[eé]m)|who\s+(created|made|built|developed)\s+you|jsi\s+(gemini|google|chatgpt|openai))/i;
 
+export type RavenAiChatMode = 'fast' | 'smart';
+
 export async function callRavenAiChat(
-  messages: RavenChatMessagePayload[]
+  messages: RavenChatMessagePayload[],
+  mode: RavenAiChatMode = 'fast'
 ): Promise<{ reply: string }> {
   const desktop = getDesktopBridge();
   if (desktop?.chatAi) {
@@ -676,7 +750,7 @@ export async function callRavenAiChat(
     const res = await fetch(`${apiBase}/api/ai/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages }),
+      body: JSON.stringify({ messages, mode }),
     });
     const contentType = res.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
@@ -702,6 +776,82 @@ export async function callRavenAiChat(
     }
     throw err instanceof Error ? err : new Error('Raven AI momentálně neodpovídá.');
   }
+}
+
+export async function streamRavenAiChat(
+  messages: RavenChatMessagePayload[],
+  mode: RavenAiChatMode,
+  onDelta: (chunk: string) => void,
+  signal?: AbortSignal
+): Promise<string> {
+  const desktop = getDesktopBridge();
+  if (desktop?.chatAi) {
+    const data = await desktop.chatAi(messages);
+    onDelta(data.reply);
+    return data.reply;
+  }
+
+  const apiBase = getRavenApiBase();
+  const res = await fetch(`${apiBase}/api/ai/chat/stream`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages, mode }),
+    signal,
+  });
+
+  const ct = res.headers.get('content-type') || '';
+  if (!res.ok || !res.body || !ct.includes('text/event-stream')) {
+    const fallback = await callRavenAiChat(messages, mode);
+    onDelta(fallback.reply);
+    return fallback.reply;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let accumulated = '';
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    let sepIndex: number;
+    while ((sepIndex = buffer.indexOf('\n\n')) !== -1) {
+      const rawEvent = buffer.slice(0, sepIndex).trim();
+      buffer = buffer.slice(sepIndex + 2);
+      if (!rawEvent.startsWith('data:')) continue;
+      const jsonStr = rawEvent.slice(5).trim();
+      if (!jsonStr) continue;
+      try {
+        const evt = JSON.parse(jsonStr) as {
+          type?: 'delta' | 'done' | 'error';
+          text?: string;
+          reply?: string;
+          error?: string;
+        };
+        if (evt.type === 'delta' && evt.text) {
+          accumulated += evt.text;
+          onDelta(evt.text);
+        } else if (evt.type === 'done' && evt.reply) {
+          accumulated = evt.reply;
+        } else if (evt.type === 'error') {
+          throw new Error(evt.error || 'Raven AI momentálně neodpovídá.');
+        }
+      } catch (parseErr) {
+        if (parseErr instanceof Error && !parseErr.message.includes('JSON')) {
+          throw parseErr;
+        }
+      }
+    }
+  }
+
+  if (!accumulated.trim()) {
+    const fallback = await callRavenAiChat(messages, mode);
+    onDelta(fallback.reply);
+    return fallback.reply;
+  }
+  return accumulated;
 }
 
 export async function callRavenTranslate(
@@ -762,4 +912,20 @@ export async function callRavenTranslate(
     detectedLanguageName: detCode.toUpperCase(),
     alternatives: alts,
   };
+}
+
+export async function fetchNeutralNewsClient(
+  category: NeutralNewsCategory = 'all',
+  limit = 36,
+  signal?: AbortSignal
+): Promise<NeutralNewsResponse> {
+  const apiBase = getRavenApiBase();
+  const res = await fetch(
+    `${apiBase}/api/news?category=${encodeURIComponent(category)}&limit=${encodeURIComponent(String(limit))}`,
+    { signal }
+  );
+  if (!res.ok) {
+    throw new Error('Nepodařilo se načíst neutrální zprávy.');
+  }
+  return (await res.json()) as NeutralNewsResponse;
 }

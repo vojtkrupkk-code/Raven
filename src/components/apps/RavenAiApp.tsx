@@ -9,7 +9,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { callRavenAiChat } from '../../core/desktopBridge';
+import { streamRavenAiChat, type RavenAiChatMode } from '../../core/desktopBridge';
 import { RavenLogo } from '../RavenLogo';
 
 interface ChatMessage {
@@ -195,10 +195,12 @@ export function RavenAiApp({ initialQuery, onGoHome }: RavenAiAppProps) {
     return [createEmptySession()];
   });
   const [activeId, setActiveId] = useState<string>(() => sessions[0]?.id || '');
+  const [aiMode, setAiMode] = useState<RavenAiChatMode>('fast');
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
 
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -257,10 +259,22 @@ export function RavenAiApp({ initialQuery, onGoHome }: RavenAiAppProps) {
           : trimmed
         : activeSession.title;
 
+    const aiMsgId = `a-${Date.now()}`;
+    const placeholderMsg: ChatMessage = {
+      id: aiMsgId,
+      role: 'assistant',
+      text: '',
+      createdAt: Date.now(),
+    };
+
+    const controller = new AbortController();
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = controller;
+
     setSessions((prev) =>
       prev.map((s) =>
         s.id === activeSession.id
-          ? { ...s, title: nextTitle, updatedAt: Date.now(), messages: nextMessages }
+          ? { ...s, title: nextTitle, updatedAt: Date.now(), messages: [...nextMessages, placeholderMsg] }
           : s
       )
     );
@@ -269,27 +283,52 @@ export function RavenAiApp({ initialQuery, onGoHome }: RavenAiAppProps) {
     setSending(true);
 
     try {
-      const data = await callRavenAiChat(
-        nextMessages.map((m) => ({ role: m.role, text: m.text }))
+      const finalReply = await streamRavenAiChat(
+        nextMessages.map((m) => ({ role: m.role, text: m.text })),
+        aiMode,
+        (chunk) => {
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.id === activeSession.id
+                ? {
+                    ...s,
+                    updatedAt: Date.now(),
+                    messages: s.messages.map((m) =>
+                      m.id === aiMsgId ? { ...m, text: m.text + chunk } : m
+                    ),
+                  }
+                : s
+            )
+          );
+        },
+        controller.signal
       );
-
-      const aiMsg: ChatMessage = {
-        id: `a-${Date.now()}`,
-        role: 'assistant',
-        text: data.reply,
-        createdAt: Date.now(),
-      };
 
       setSessions((prev) =>
         prev.map((s) =>
           s.id === activeSession.id
-            ? { ...s, updatedAt: Date.now(), messages: [...nextMessages, aiMsg] }
+            ? {
+                ...s,
+                updatedAt: Date.now(),
+                messages: s.messages.map((m) =>
+                  m.id === aiMsgId ? { ...m, text: finalReply } : m
+                ),
+              }
             : s
         )
       );
     } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === activeSession.id
+            ? { ...s, messages: s.messages.filter((m) => m.id !== aiMsgId || m.text.trim().length > 0) }
+            : s
+        )
+      );
       setError(err instanceof Error ? err.message : 'Raven AI momentálně neodpovídá.');
     } finally {
+      if (streamAbortRef.current === controller) streamAbortRef.current = null;
       setSending(false);
     }
   };
@@ -340,6 +379,36 @@ export function RavenAiApp({ initialQuery, onGoHome }: RavenAiAppProps) {
           <Plus className="w-3.5 h-3.5" />
           Nový chat
         </button>
+
+        {/* Speed vs Depth mode toggle */}
+        <div
+          role="group"
+          aria-label="Režim Raven AI"
+          className="mb-3 grid grid-cols-2 gap-1 p-1 rounded-xl bg-white/55 dark:bg-white/6 border border-white/60 dark:border-white/10 text-[11px] font-medium"
+        >
+          <button
+            type="button"
+            onClick={() => setAiMode('fast')}
+            className={`py-1.5 rounded-lg transition cursor-pointer ${
+              aiMode === 'fast'
+                ? 'bg-[#4338CA] text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-white/10'
+            }`}
+          >
+            Rychlý
+          </button>
+          <button
+            type="button"
+            onClick={() => setAiMode('smart')}
+            className={`py-1.5 rounded-lg transition cursor-pointer ${
+              aiMode === 'smart'
+                ? 'bg-[#4338CA] text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-white/10'
+            }`}
+          >
+            Hloubkový
+          </button>
+        </div>
 
         <div className="flex-1 overflow-y-auto space-y-1">
           {sessions.map((s) => {
@@ -431,11 +500,13 @@ export function RavenAiApp({ initialQuery, onGoHome }: RavenAiAppProps) {
               </div>
             ) : (
               <div className="space-y-5 pb-4">
-                {activeSession.messages.map((msg) => (
-                  <div
-                    key={msg.id}
-                    className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-                  >
+                {activeSession.messages
+                  .filter((msg) => msg.role === 'user' || msg.text.length > 0)
+                  .map((msg) => (
+                    <div
+                      key={msg.id}
+                      className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                    >
                     {msg.role === 'user' ? (
                       <div className="max-w-[82%] px-4 py-3 rounded-3xl rounded-br-md bg-[#4338CA] text-white text-[14.5px] leading-relaxed shadow-sm whitespace-pre-wrap">
                         {msg.text}
@@ -475,16 +546,17 @@ export function RavenAiApp({ initialQuery, onGoHome }: RavenAiAppProps) {
                   </div>
                 ))}
 
-                {sending && (
-                  <div className="flex justify-start">
-                    <div className="px-5 py-4 rounded-3xl bg-white/70 dark:bg-white/8 backdrop-blur-xl border border-white/75 dark:border-white/15 inline-flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-300">
-                      <span className="w-2 h-2 rounded-full bg-[#4338CA] animate-bounce" />
-                      <span className="w-2 h-2 rounded-full bg-[#6366F1] animate-bounce [animation-delay:120ms]" />
-                      <span className="w-2 h-2 rounded-full bg-[#818CF8] animate-bounce [animation-delay:240ms]" />
-                      <span className="ml-1">Raven AI přemýšlí…</span>
+                {sending &&
+                  !activeSession.messages[activeSession.messages.length - 1]?.text && (
+                    <div className="flex justify-start">
+                      <div className="px-5 py-4 rounded-3xl bg-white/70 dark:bg-white/8 backdrop-blur-xl border border-white/75 dark:border-white/15 inline-flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-300">
+                        <span className="w-2 h-2 rounded-full bg-[#4338CA] animate-bounce" />
+                        <span className="w-2 h-2 rounded-full bg-[#6366F1] animate-bounce [animation-delay:120ms]" />
+                        <span className="w-2 h-2 rounded-full bg-[#818CF8] animate-bounce [animation-delay:240ms]" />
+                        <span className="ml-1">Raven AI připravuje odpověď…</span>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
 
                 {error && (
                   <div

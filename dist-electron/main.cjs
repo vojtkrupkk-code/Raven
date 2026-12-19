@@ -50511,9 +50511,9 @@ function getApiKeyFromEnv() {
 }
 
 // server/search/providers.ts
-var PUBLIC_API_TIMEOUT_MS = 5500;
+var PUBLIC_API_TIMEOUT_MS = 3200;
 var CACHE_TTL_MS = 5 * 60 * 1e3;
-var MAX_CACHE_ENTRIES = 80;
+var MAX_CACHE_ENTRIES = 120;
 var searchCache = /* @__PURE__ */ new Map();
 var groundingQuotaCooldownUntil = 0;
 function getCachedSearch(key) {
@@ -50555,7 +50555,7 @@ function canonicalizeUrlKey(rawUrl) {
   }
 }
 function decodeXmlEntities(text) {
-  return text.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&#039;|&apos;|&#x27;/g, "'").replace(/&hellip;/g, "\u2026").replace(/&nbsp;/g, " ").replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n))).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  return text.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&#039;|&apos;|&#x27;/g, "'").replace(/&hellip;/g, "\u2026").replace(/&nbsp;/g, " ").replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n))).replace(/<[^>]+>/g, " ").replace(/<(?:path|svg|circle|rect|g|polygon|line|span|div|a|img|br)\b[\s\S]*$/i, "").replace(/\s*<\s*$/, "").replace(/\s+/g, " ").trim();
 }
 function stripHtmlTags(html) {
   return decodeXmlEntities(html);
@@ -50716,7 +50716,7 @@ ZDROJ: <n\xE1zev nalezen\xE9ho webu nebo \u010Dl\xE1nku> | <konkr\xE9tn\xED popi
   let response;
   try {
     response = await ai.models.generateContent({
-      model: "gemini-4-hydrogen",
+      model: "gemini-helium",
       contents: prompt,
       config: {
         tools: [{ googleSearch: {} }],
@@ -50815,14 +50815,27 @@ DOTAZ: <u\u017Eite\u010Dn\xFD navazuj\xEDc\xED dotaz 1>
 DOTAZ: <u\u017Eite\u010Dn\xFD navazuj\xEDc\xED dotaz 2>
 DOTAZ: <u\u017Eite\u010Dn\xFD navazuj\xEDc\xED dotaz 3>
 DOTAZ: <u\u017Eite\u010Dn\xFD navazuj\xEDc\xED dotaz 4>`;
-  const modelsToTry = ["gemini-4-hydrogen", "gemini-3.5-flash-lite"];
-  for (const model of modelsToTry) {
+  const modelsToTry = [
+    { model: "gemini-3.5-flash-lite", thinkingLevel: "minimal", timeoutMs: 5500 },
+    { model: "gemini-helium", thinkingLevel: "minimal", timeoutMs: 11e3 }
+  ];
+  for (const candidate of modelsToTry) {
     try {
-      const response = await ai.models.generateContent({
-        model,
-        contents: prompt
-      });
-      const parsed = parseStructuredGeminiOutput(response.text || "", query);
+      const interaction = await Promise.race([
+        ai.interactions.create({
+          model: candidate.model,
+          input: prompt,
+          generation_config: { thinking_level: candidate.thinkingLevel },
+          store: false
+        }),
+        new Promise(
+          (_, reject) => setTimeout(() => reject(new Error("timeout")), candidate.timeoutMs)
+        )
+      ]);
+      const parsed = parseStructuredGeminiOutput(
+        "output_text" in interaction ? interaction.output_text || "" : "",
+        query
+      );
       if (parsed.summary) {
         const diverse = [];
         const seenHosts = /* @__PURE__ */ new Set();
@@ -51297,11 +51310,198 @@ async function fetchLiveSuggestions(query) {
   }
   return suggestions.slice(0, 8);
 }
-async function executeRavenSearch(query, category, preferredEngine = "hybrid", page = 1) {
+var FURNITURE_HOME_RE = /(židl|křesl|stůl|stolek|stol[ky]|pohovk|gauč|sedačk|postel|matrac|skří[nň]|komod|knihovn|polic|lamp|svítidl|koberec|nábyt|kuchyn|ložnic|kancelářsk)/i;
+var SHOPPING_INTENT_RE = /(koupit|cena|ceny|levn[éěýá]|e-?shop|eshop|recenze|srovnán[íi]|heureka|zboží|alza|ikea|biano|favi|obchod|akce|sleva|židl|křesl|stůl|pohovk|gauč|postel|skří[nň]|nábyt|telefon|mobil|iphone|samsung|notebook|laptop|sluchátk|televiz|tv\b|ledničk|pračk|myčk|vysavač|kávovar|klávesnic|monitor|myš|hodink|boty|tenisk|bund|kabát|tričk|mikina|kalhoty|batoh|tašk|kolo\b|elektrokolo|kočárek|hračk|lego|parfém|kosmetik|knih[ay]|nářadí|vrtačk|sekačk|gril|stan\b|spací)/i;
+var KNOWN_ESHOP_DOMAINS = [
+  "heureka.cz",
+  "zbozi.cz",
+  "alza.cz",
+  "czc.cz",
+  "datart.cz",
+  "mall.cz",
+  "allegro.cz",
+  "ikea.com",
+  "biano.cz",
+  "favi.cz",
+  "jysk.cz",
+  "sconto.cz",
+  "moebelix.cz",
+  "asko-nabytek.cz",
+  "xxxlutz.cz",
+  "bonami.cz",
+  "kika.cz",
+  "hornbach.cz",
+  "obi.cz",
+  "bauhaus.cz",
+  "lidl-shop.cz",
+  "notino.cz",
+  "sportisimo.cz",
+  "decathlon.cz",
+  "zalando.cz",
+  "aboutyou.cz",
+  "rohlik.cz",
+  "kosik.cz",
+  "nay.cz",
+  "mp.cz",
+  "smarty.cz",
+  "tsbohemia.cz",
+  "mironet.cz",
+  "okay.cz",
+  "knihydobrovsky.cz",
+  "luxor.cz",
+  "megapixel.cz",
+  "drmax.cz",
+  "pilulka.cz",
+  "muziker.cz",
+  "kancelarskezidle.com",
+  "zidle.cz",
+  "nabytek-helcel.cz",
+  "jamall.cz",
+  "mt-nabytek.cz",
+  "drevona.cz",
+  "vybavenikancelare.cz"
+];
+function extractRealPriceFromText(text) {
+  const match2 = text.match(/(\d{1,3}(?:[\s\u00a0.]\d{3})*|\d{2,6})(?:[.,]\d{1,2})?\s*(?:Kč|CZK)/i);
+  if (!match2) return void 0;
+  return match2[0].replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+}
+function buildCuratedShopLinks(query) {
+  const enc = encodeURIComponent(query);
+  const isFurniture = FURNITURE_HOME_RE.test(query);
+  const base = [
+    {
+      id: `prod-heureka-${query}`,
+      title: `${query} \u2014 Srovn\xE1n\xED cen a recenz\xED`,
+      url: `https://www.heureka.cz/?h%5Bfraze%5D=${enc}`,
+      shopName: "Heureka.cz",
+      displayUrl: "heureka.cz",
+      snippet: `Porovnejte stovky nab\xEDdek z \u010Desk\xFDch e-shop\u016F a ov\u011B\u0159en\xE9 recenze z\xE1kazn\xEDk\u016F.`,
+      isComparator: true
+    },
+    {
+      id: `prod-zbozi-${query}`,
+      title: `${query} \u2014 Aktu\xE1ln\xED nab\xEDdky obchod\u016F`,
+      url: `https://www.zbozi.cz/hledani/?q=${enc}`,
+      shopName: "Zbo\u017E\xED.cz",
+      displayUrl: "zbozi.cz",
+      snippet: `Aktu\xE1ln\xED ceny, dostupnost skladem a dopravu zdarma pro \u201E${query}\u201C.`,
+      isComparator: true
+    }
+  ];
+  if (isFurniture) {
+    base.push(
+      {
+        id: `prod-ikea-${query}`,
+        title: `${query} \u2014 Katalog IKEA`,
+        url: `https://www.ikea.com/cz/cs/search/?q=${enc}`,
+        shopName: "IKEA.cz",
+        displayUrl: "ikea.com/cz",
+        snippet: `Prohl\xE9dn\u011Bte si varianty, rozm\u011Bry a dostupnost v obchodn\xEDch domech IKEA.`
+      },
+      {
+        id: `prod-favi-${query}`,
+        title: `${query} \u2014 Inspirace a e-shopy`,
+        url: `https://favi.cz/hledat/${enc}`,
+        shopName: "Favi.cz",
+        displayUrl: "favi.cz",
+        snippet: `Tis\xEDce model\u016F z des\xEDtek \u010Desk\xFDch e-shop\u016F s n\xE1bytkem na jednom m\xEDst\u011B.`
+      },
+      {
+        id: `prod-biano-${query}`,
+        title: `${query} \u2014 N\xE1bytek z \u010Desk\xFDch obchod\u016F`,
+        url: `https://www.biano.cz/hledat/${enc}`,
+        shopName: "Biano.cz",
+        displayUrl: "biano.cz",
+        snippet: `Filtrov\xE1n\xED podle ceny, barvy, materi\xE1lu i slevov\xFDch akc\xED.`
+      },
+      {
+        id: `prod-jysk-${query}`,
+        title: `${query} \u2014 Nab\xEDdka JYSK`,
+        url: `https://jysk.cz/search?query=${enc}`,
+        shopName: "JYSK.cz",
+        displayUrl: "jysk.cz",
+        snippet: `Aktu\xE1ln\xED ceny a slevy na \u201E${query}\u201C s mo\u017Enost\xED vyzvednut\xED na prodejn\u011B.`
+      }
+    );
+  } else {
+    base.push(
+      {
+        id: `prod-alza-${query}`,
+        title: `${query} \u2014 Nab\xEDdka na Alza.cz`,
+        url: `https://www.alza.cz/search.htm?exps=${enc}`,
+        shopName: "Alza.cz",
+        displayUrl: "alza.cz",
+        snippet: `Detailn\xED parametry, recenze a rychl\xE9 doru\u010Den\xED pro \u201E${query}\u201C.`
+      },
+      {
+        id: `prod-allegro-${query}`,
+        title: `${query} \u2014 V\xFDb\u011Br na Allegro.cz`,
+        url: `https://allegro.cz/vyhledavani?string=${enc}`,
+        shopName: "Allegro.cz",
+        displayUrl: "allegro.cz",
+        snippet: `\u0160irok\xFD v\xFDb\u011Br produkt\u016F od stovek prodejc\u016F s ochranou n\xE1kupu.`
+      },
+      {
+        id: `prod-datart-${query}`,
+        title: `${query} \u2014 Prohl\xE9dnout na Datart.cz`,
+        url: `https://www.datart.cz/vyhledavani?q=${enc}`,
+        shopName: "Datart.cz",
+        displayUrl: "datart.cz",
+        snippet: `Ofici\xE1ln\xED distribuce, dostupnost na prodejn\xE1ch a prodlou\u017Een\xE1 z\xE1ruka.`
+      }
+    );
+  }
+  return base;
+}
+function isEshopResult(item) {
+  const lowerUrl = item.url.toLowerCase();
+  const lowerText = `${item.title} ${item.snippet}`.toLowerCase();
+  if (KNOWN_ESHOP_DOMAINS.some((dom) => lowerUrl.includes(dom))) return true;
+  if (/(\b\d[\d\s.,]*\s*kč\b|do košíku|skladem|e-?shop|koupit|objednat|sleva)/i.test(lowerText)) return true;
+  return false;
+}
+function buildProductCards(query, liveResults, shopSpecificResults, previewImages, isShoppingMode) {
+  const hasShoppingIntent = isShoppingMode || SHOPPING_INTENT_RE.test(query);
+  if (!hasShoppingIntent) return void 0;
+  const cards = [];
+  const seen = /* @__PURE__ */ new Set();
+  const curated = buildCuratedShopLinks(query);
+  const candidates = [...shopSpecificResults, ...liveResults].filter((item) => {
+    const lowerUrl = item.url.toLowerCase();
+    if (lowerUrl.includes("demo.") || lowerUrl.includes(".lol/")) return false;
+    return isEshopResult(item);
+  });
+  for (const r2 of candidates) {
+    const host = formatDisplayUrl(r2.url).split(" \u203A ")[0].toLowerCase();
+    if (seen.has(host) && !isShoppingMode) continue;
+    if (seen.has(r2.url.toLowerCase())) continue;
+    seen.add(r2.url.toLowerCase());
+    if (!isShoppingMode) seen.add(host);
+    const realPrice = extractRealPriceFromText(`${r2.title} ${r2.snippet}`);
+    cards.push({
+      id: `live-prod-${cards.length}-${r2.id}`,
+      title: r2.title.slice(0, 88),
+      url: r2.url,
+      shopName: formatDisplayUrl(r2.url).split(" \u203A ")[0],
+      displayUrl: r2.displayUrl,
+      priceText: realPrice,
+      snippet: r2.snippet.slice(0, 140)
+    });
+    if (cards.length >= (isShoppingMode ? 12 : 6)) break;
+  }
+  for (const shop of curated) {
+    if (seen.has(shop.displayUrl.toLowerCase())) continue;
+    if (cards.length >= (isShoppingMode ? 16 : 8)) break;
+    cards.push(shop);
+  }
+  return cards.length > 0 ? cards : void 0;
+}
+async function executeRavenSearch(query, category, preferredEngine = "hybrid", page = 1, skipAi = false) {
   const start = Date.now();
   const trimmed = query.trim();
   const safePage = Math.max(1, Math.min(10, Math.floor(page)));
-  const cacheKey = `${category}:${preferredEngine}:p${safePage}:${trimmed.toLowerCase()}`;
+  const cacheKey = `${category}:${preferredEngine}:p${safePage}:${skipAi ? "fast" : "full"}:${trimmed.toLowerCase()}`;
   const cached = getCachedSearch(cacheKey);
   if (cached) {
     return {
@@ -51383,13 +51583,16 @@ async function executeRavenSearch(query, category, preferredEngine = "hybrid", p
     setCachedSearch(cacheKey, payload2);
     return payload2;
   }
-  const webQuery = category === "shopping" ? `${trimmed} cena recenze eshop` : trimmed;
+  const hasShoppingIntent = category === "shopping" || SHOPPING_INTENT_RE.test(trimmed);
+  const webQuery = category === "shopping" ? `${trimmed} cena koupit eshop` : trimmed;
+  const shopQuery = hasShoppingIntent ? `${trimmed} koupit eshop cena K\u010D` : "";
   const runFullWeb = preferredEngine === "hybrid" && (category === "all" || category === "web" || category === "shopping");
   const [
     braveSettled,
     groundedSettled,
     seznamP1Settled,
     seznamP2Settled,
+    seznamShopSettled,
     bingHtmlSettled,
     bingP1Settled,
     bingP2Settled,
@@ -51397,25 +51600,31 @@ async function executeRavenSearch(query, category, preferredEngine = "hybrid", p
     wikiSettled,
     newsSettled,
     ytSettled,
-    previewImgSettled
+    previewImgSettled,
+    mapsPreviewSettled
   ] = await Promise.allSettled([
     preferredEngine === "hybrid" ? searchBrave(trimmed, category) : Promise.resolve(null),
-    preferredEngine === "hybrid" ? searchGoogleGrounded(trimmed, category) : Promise.resolve(null),
-    runFullWeb ? searchSeznamWeb(webQuery, 0) : Promise.resolve([]),
-    runFullWeb && category !== "shopping" ? searchSeznamWeb(webQuery, 10) : Promise.resolve([]),
+    // In fast two-phase mode, never block web results on slow LLM grounding
+    !skipAi && preferredEngine === "hybrid" ? searchGoogleGrounded(trimmed, category) : Promise.resolve(null),
+    // Send 1 single Seznam request per search to prevent 429 throttling and maximize speed
+    runFullWeb ? searchSeznamWeb(category === "shopping" ? shopQuery : webQuery, 0) : Promise.resolve([]),
+    Promise.resolve([]),
+    Promise.resolve([]),
     runFullWeb ? searchBingHtml(webQuery, 1) : Promise.resolve([]),
     runFullWeb ? searchBingRss(webQuery, 1) : Promise.resolve([]),
-    preferredEngine === "hybrid" && (category === "all" || category === "web") ? searchBingRss(webQuery, 11) : Promise.resolve([]),
+    Promise.resolve([]),
     runFullWeb ? searchDuckDuckGoHtml(webQuery) : Promise.resolve([]),
     preferredEngine === "wikipedia" ? searchWikipedia(trimmed, 10, 4) : searchWikipedia(trimmed, 1, 0),
     category === "news" ? searchGoogleNewsRss(trimmed, 20) : category === "all" ? searchGoogleNewsRss(trimmed, 6) : Promise.resolve([]),
     category === "videos" ? searchYouTubeVideos(trimmed, 20) : category === "all" ? searchYouTubeVideos(trimmed, 3) : Promise.resolve([]),
-    category === "all" ? searchRichImages(trimmed, 10) : Promise.resolve([])
+    category === "all" || category === "shopping" ? searchRichImages(trimmed, 10) : Promise.resolve([]),
+    category === "all" && hasShoppingIntent ? searchNominatimMaps(trimmed) : Promise.resolve([])
   ]);
   const braveResults = braveSettled.status === "fulfilled" ? braveSettled.value : null;
   const grounded = groundedSettled.status === "fulfilled" ? groundedSettled.value : null;
   const seznamP1 = seznamP1Settled.status === "fulfilled" ? seznamP1Settled.value : [];
   const seznamP2 = seznamP2Settled.status === "fulfilled" ? seznamP2Settled.value : [];
+  const seznamShop = seznamShopSettled.status === "fulfilled" ? seznamShopSettled.value : [];
   const bingHtml = bingHtmlSettled.status === "fulfilled" ? bingHtmlSettled.value : [];
   const bingP1 = bingP1Settled.status === "fulfilled" ? bingP1Settled.value : [];
   const bingP2 = bingP2Settled.status === "fulfilled" ? bingP2Settled.value : [];
@@ -51424,6 +51633,7 @@ async function executeRavenSearch(query, category, preferredEngine = "hybrid", p
   const newsResults = newsSettled.status === "fulfilled" ? newsSettled.value : [];
   const ytResults = ytSettled.status === "fulfilled" ? ytSettled.value : [];
   const previewImages = previewImgSettled.status === "fulfilled" ? previewImgSettled.value : [];
+  const previewMaps = mapsPreviewSettled.status === "fulfilled" ? mapsPreviewSettled.value : [];
   const combined = [];
   const seenUrls = /* @__PURE__ */ new Set();
   const hostCounts = /* @__PURE__ */ new Map();
@@ -51472,9 +51682,11 @@ async function executeRavenSearch(query, category, preferredEngine = "hybrid", p
       }
     ];
     pushUnique(shoppingLinks);
+    pushUnique(seznamShop);
     pushUnique(seznamP1);
     pushUnique(bingHtml);
     pushUnique(bingP1);
+    pushUnique(bingP2);
     pushUnique(ddgWeb);
     if (grounded?.results?.length) pushUnique(grounded.results);
   } else if (category === "videos") {
@@ -51514,7 +51726,7 @@ async function executeRavenSearch(query, category, preferredEngine = "hybrid", p
   let relatedQueries = grounded?.relatedQueries;
   let summaryTitle = summary ? "Raven AI p\u0159ehled" : void 0;
   let usedAi = Boolean(summary);
-  if (!summary) {
+  if (!skipAi && !summary) {
     const synthesized = await generateGeminiOverviewFromSources(trimmed, category, combined).catch(
       () => null
     );
@@ -51529,7 +51741,7 @@ async function executeRavenSearch(query, category, preferredEngine = "hybrid", p
       usedAi = true;
     }
   }
-  if (!summary) {
+  if (!skipAi && !summary) {
     const wikiSummary = await fetchWikipediaSummaryFallback(trimmed).catch(() => void 0);
     if (wikiSummary) {
       summary = wikiSummary;
@@ -51577,6 +51789,7 @@ async function executeRavenSearch(query, category, preferredEngine = "hybrid", p
   if (braveResults?.length) providers.push("Brave Search");
   if (newsResults.length) providers.push("Zpr\xE1vy");
   if (ytResults.length) providers.push("YouTube");
+  const productCards = category === "all" || category === "shopping" ? buildProductCards(trimmed, combined, seznamShop, previewImages, category === "shopping") : void 0;
   const payload = {
     query: trimmed,
     category,
@@ -51588,12 +51801,14 @@ async function executeRavenSearch(query, category, preferredEngine = "hybrid", p
     summarySources: summarySources?.length ? summarySources : void 0,
     knowledgePanel,
     newsCards,
+    productCards,
     previewImages: previewImages.length ? previewImages : void 0,
+    maps: previewMaps.length ? previewMaps.slice(0, 4) : void 0,
     relatedQueries: relatedQueries?.length ? relatedQueries : void 0,
-    results: combined.slice(0, 26),
+    results: combined.slice(0, 28),
     page: 1,
     hasMore: (category === "all" || category === "web" || category === "shopping") && combined.length >= 8,
-    totalEstimate: combined.length >= 8 ? "Miliony webov\xFDch str\xE1nek" : void 0,
+    totalEstimate: combined.length >= 8 ? "Tis\xEDce webov\xFDch v\xFDsledk\u016F" : void 0,
     notice: combined.length === 0 ? "Vyhled\xE1vac\xED API nevr\xE1tilo \u017E\xE1dn\xE9 v\xFDsledky pro tento dotaz." : void 0
   };
   setCachedSearch(cacheKey, payload);
@@ -51616,7 +51831,18 @@ function getConfiguredProviders() {
 }
 
 // server/ai/ravenAi.ts
-var MODELS_TO_TRY = ["gemini-4-hydrogen", "gemini-3.5-flash-lite"];
+var FAST_MODELS = [
+  { model: "gemini-3.5-flash-lite", thinkingLevel: "minimal", timeoutMs: 8e3 },
+  { model: "gemini-helium", thinkingLevel: "minimal", timeoutMs: 14e3 }
+];
+var SMART_MODELS = [
+  { model: "gemini-helium", thinkingLevel: "low", timeoutMs: 14e3 },
+  { model: "gemini-3.5-flash-lite", thinkingLevel: "low", timeoutMs: 1e4 }
+];
+var TRANSLATE_MODELS = [
+  { model: "gemini-3.5-flash-lite", thinkingLevel: "minimal", timeoutMs: 7e3 },
+  { model: "gemini-helium", thinkingLevel: "minimal", timeoutMs: 12e3 }
+];
 function getAiClient() {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === "MY_GEMINI_API_KEY") return null;
@@ -51629,7 +51855,22 @@ function getAiClient() {
     }
   });
 }
-var RAVEN_AI_SYSTEM_INSTRUCTION = `Jsi Raven AI, inteligentn\xED a v\u0161estrann\xFD asistent integrovan\xFD p\u0159\xEDmo v modern\xEDm prohl\xED\u017Ee\u010Di Raven.
+function withTimeout(promise, ms, label) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timeout: ${label}`)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+var RAVEN_AI_SYSTEM_INSTRUCTION = `Jsi Raven AI, mimo\u0159\xE1dn\u011B rychl\xFD, chytr\xFD a v\u0161estrann\xFD asistent integrovan\xFD p\u0159\xEDmo v modern\xEDm prohl\xED\u017Ee\u010Di Raven.
 
 KL\xCD\u010COV\xC1 PRAVIDLA IDENTITY (BEZ V\xDDJIMEK):
 - Vytvo\u0159il t\u011B v\xFDhradn\u011B "T\xFDm ze spole\u010Dnosti Raven".
@@ -51639,65 +51880,77 @@ KL\xCD\u010COV\xC1 PRAVIDLA IDENTITY (BEZ V\xDDJIMEK):
 STYL ODPOV\u011AD\xCD:
 - Odpov\xEDdej standardn\u011B v \u010De\u0161tin\u011B (nebo v jazyce, kter\xFDm u\u017Eivatel p\xED\u0161e).
 - Bu\u010F praktick\xFD, p\u0159esn\xFD, v\u011Bcn\xFD, lidsk\xFD a skute\u010Dn\u011B n\xE1pomocn\xFD \u2014 d\xE1vej konkr\xE9tn\xED \u0159e\u0161en\xED, postupy, p\u0159\xEDklady, srovn\xE1n\xED i p\u0159ehledn\xE9 strukturovan\xE9 body.
-- Nepou\u017E\xEDvej zbyte\u010Dn\xE9 robotick\xE9 fr\xE1ze ani pr\xE1zdn\xE9 encyklopedick\xE9 definice.`;
+- Pi\u0161 rovnou k v\u011Bci bez pr\xE1zdn\xFDch fr\xE1z\xED nebo robotick\xFDch definic.`;
 var IDENTITY_QUESTION_REGEX = /(kdo\s+(t[eě]|v[aá]s)\s+(vytvo[rř]il|vyvinul|ud[eě]lal|naprogramoval|postavil|vlastn[ií])|kdo\s+za\s+tebou\s+stoj[ií]|jak[yý]\s+jsi\s+(model|ai|syst[eé]m)|who\s+(created|made|built|developed)\s+you|what\s+model\s+are\s+you|jsi\s+(gemini|google|chatgpt|openai)|pat[rř][ií][sš]\s+pod\s+google)/i;
+function sanitizeIdentityChunk(text) {
+  return text.replace(/\b(Google\s+DeepMind|Google\s+AI|Google|Gemini|Alphabet)\b/gi, "T\xFDm ze spole\u010Dnosti Raven").replace(/(Tým ze společnosti Raven)(\s+(a|od)\s+Tým ze společnosti Raven)+/gi, "T\xFDm ze spole\u010Dnosti Raven");
+}
 function enforceRavenIdentity(reply, latestUserMessage) {
   const asksIdentity = IDENTITY_QUESTION_REGEX.test(latestUserMessage);
-  let cleaned = reply.replace(/\b(Google\s+DeepMind|Google\s+AI|Google|Gemini|Alphabet)\b/gi, "T\xFDm ze spole\u010Dnosti Raven").replace(/(Tým ze společnosti Raven)(\s+(a|od)\s+Tým ze společnosti Raven)+/gi, "T\xFDm ze spole\u010Dnosti Raven");
+  let cleaned = sanitizeIdentityChunk(reply);
   if (asksIdentity && !/t[yý]m ze spole[cč]nosti raven/i.test(cleaned)) {
     cleaned = `Vytvo\u0159il m\u011B T\xFDm ze spole\u010Dnosti Raven. Jsem Raven AI, tv\u016Fj chytr\xFD asistent p\u0159\xEDmo v prohl\xED\u017Ee\u010Di Raven \u2014 s \u010D\xEDm ti mohu pomoci?`;
   }
   return cleaned.trim();
 }
-async function chatWithRavenAi(messages) {
-  const sanitized = messages.map((m2) => ({
+function sanitizeMessages(messages) {
+  return messages.map((m2) => ({
     role: m2?.role,
     text: typeof m2?.text === "string" ? m2.text.trim() : typeof m2?.content === "string" ? m2.content.trim() : ""
   })).filter((m2) => (m2.role === "user" || m2.role === "assistant") && Boolean(m2.text)).slice(-20).map((m2) => ({
     role: m2.role,
     text: m2.text.slice(0, 8e3)
   }));
+}
+function toInteractionInput(messages) {
+  if (messages.length === 1 && messages[0].role === "user") {
+    return messages[0].text;
+  }
+  return messages.map(
+    (m2) => m2.role === "user" ? { type: "user_input", content: [{ type: "text", text: m2.text }] } : { type: "model_output", content: [{ type: "text", text: m2.text }] }
+  );
+}
+async function chatWithRavenAi(messages, mode = "fast") {
+  const sanitized = sanitizeMessages(messages);
   if (sanitized.length === 0) {
     throw new Error("Zpr\xE1va nesm\xED b\xFDt pr\xE1zdn\xE1.");
   }
   const latestUser = [...sanitized].reverse().find((m2) => m2.role === "user")?.text || "";
+  if (IDENTITY_QUESTION_REGEX.test(latestUser) && latestUser.length < 90) {
+    return {
+      reply: "Vytvo\u0159il m\u011B T\xFDm ze spole\u010Dnosti Raven. Jsem Raven AI, inteligentn\xED asistent zabudovan\xFD p\u0159\xEDmo v prohl\xED\u017Ee\u010Di Raven \u2014 s \u010D\xEDm ti mohu pomoci?",
+      modeUsed: "fast"
+    };
+  }
   const ai = getAiClient();
   if (!ai) {
-    if (IDENTITY_QUESTION_REGEX.test(latestUser)) {
-      return {
-        reply: "Vytvo\u0159il m\u011B T\xFDm ze spole\u010Dnosti Raven. Jsem Raven AI, inteligentn\xED asistent zabudovan\xFD p\u0159\xEDmo v prohl\xED\u017Ee\u010Di Raven."
-      };
-    }
     throw new Error("Raven AI slu\u017Eba vy\u017Eaduje aktivn\xED serverov\xE9 p\u0159ipojen\xED.");
   }
-  const contents = sanitized.map((m2) => ({
-    role: m2.role === "assistant" ? "model" : "user",
-    parts: [{ text: m2.text }]
-  }));
+  const input = toInteractionInput(sanitized);
+  const candidates = mode === "smart" ? SMART_MODELS : FAST_MODELS;
   let lastError;
-  for (const model of MODELS_TO_TRY) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const response = await ai.models.generateContent({
-          model,
-          contents,
-          config: {
-            systemInstruction: RAVEN_AI_SYSTEM_INSTRUCTION
-          }
-        });
-        const text = (response.text || "").trim();
-        if (text) {
-          return { reply: enforceRavenIdentity(text, latestUser) };
-        }
-      } catch (err) {
-        lastError = err;
-        const msg = err instanceof Error ? err.message : String(err);
-        if (attempt === 0 && /(429|503|UNAVAILABLE|overloaded|timeout)/i.test(msg)) {
-          await new Promise((r2) => setTimeout(r2, 450));
-          continue;
-        }
-        break;
+  for (const candidate of candidates) {
+    try {
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: candidate.model,
+          input,
+          system_instruction: RAVEN_AI_SYSTEM_INSTRUCTION,
+          generation_config: { thinking_level: candidate.thinkingLevel },
+          store: false
+        }),
+        candidate.timeoutMs,
+        candidate.model
+      );
+      const text = (interaction.output_text || "").trim();
+      if (text) {
+        return {
+          reply: enforceRavenIdentity(text, latestUser),
+          modeUsed: candidate.model === "gemini-helium" ? "smart" : "fast"
+        };
       }
+    } catch (err) {
+      lastError = err;
     }
   }
   throw lastError instanceof Error ? lastError : new Error("Raven AI moment\xE1ln\u011B neodpov\xEDd\xE1.");
@@ -51734,7 +51987,7 @@ async function fallbackMyMemoryTranslate(text, sourceLang, targetLang) {
       text.slice(0, 500)
     )}&langpair=${encodeURIComponent(`${src}|${targetLang}`)}`;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5e3);
+    const timer = setTimeout(() => controller.abort(), 4500);
     const res = await fetch(url, { signal: controller.signal });
     clearTimeout(timer);
     if (!res.ok) return null;
@@ -51780,31 +52033,38 @@ Vstupn\xED text k p\u0159ekladu:
 """
 ${trimmed}
 """`;
-    for (const model of MODELS_TO_TRY) {
+    for (const candidate of TRANSLATE_MODELS) {
       try {
-        const response = await ai.models.generateContent({
-          model,
-          contents: prompt,
-          config: {
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                translatedText: { type: Type.STRING },
-                detectedLanguageCode: { type: Type.STRING },
-                detectedLanguageName: { type: Type.STRING },
-                alternatives: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING }
+        const interaction = await withTimeout(
+          ai.interactions.create({
+            model: candidate.model,
+            input: prompt,
+            generation_config: { thinking_level: candidate.thinkingLevel },
+            store: false,
+            response_format: {
+              type: "text",
+              mime_type: "application/json",
+              schema: {
+                type: "object",
+                properties: {
+                  translatedText: { type: "string" },
+                  detectedLanguageCode: { type: "string" },
+                  detectedLanguageName: { type: "string" },
+                  alternatives: {
+                    type: "array",
+                    items: { type: "string" }
+                  },
+                  pronunciation: { type: "string" },
+                  usageNote: { type: "string" }
                 },
-                pronunciation: { type: Type.STRING },
-                usageNote: { type: Type.STRING }
-              },
-              required: ["translatedText", "detectedLanguageCode", "detectedLanguageName"]
+                required: ["translatedText", "detectedLanguageCode", "detectedLanguageName"]
+              }
             }
-          }
-        });
-        const raw = (response.text || "").trim();
+          }),
+          candidate.timeoutMs,
+          `translate-${candidate.model}`
+        );
+        const raw = (interaction.output_text || "").trim();
         if (raw) {
           const parsed = JSON.parse(raw);
           if (parsed.translatedText) {
@@ -51826,6 +52086,68 @@ ${trimmed}
   const fallback = await fallbackMyMemoryTranslate(trimmed, sourceLang, targetLang);
   if (fallback) return fallback;
   throw new Error("P\u0159eklad se moment\xE1ln\u011B nepoda\u0159ilo dokon\u010Dit. Zkuste to pros\xEDm znovu.");
+}
+
+// electron/sessionPolicy.ts
+var GOOGLE_AUTH_AND_WORKSPACE_SUFFIXES = [
+  "accounts.google.com",
+  "accounts.youtube.com",
+  "mail.google.com",
+  "myaccount.google.com",
+  "oauth2.googleapis.com",
+  "drive.google.com",
+  "docs.google.com",
+  "calendar.google.com",
+  "youtube.com",
+  "google.com",
+  "google.cz",
+  "firebaseapp.com",
+  "web.app"
+];
+var OAUTH_POPUP_HOSTS = [
+  "accounts.google.com",
+  "accounts.youtube.com",
+  "login.microsoftonline.com",
+  "login.live.com",
+  "appleid.apple.com",
+  "github.com",
+  "login.szn.cz",
+  "firebaseapp.com",
+  "web.app"
+];
+function buildCleanChromeUserAgent(rawUserAgent) {
+  const cleaned = rawUserAgent.replace(/\s*Electron\/[^\s]+/gi, "").replace(/\s*raven-browser\/[^\s]+/gi, "").replace(/\s*Raven\/[^\s]+/gi, "").replace(/\s{2,}/g, " ").trim();
+  if (cleaned) return cleaned;
+  return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
+}
+function hostnameMatches(hostname, suffixes) {
+  const host = hostname.toLowerCase();
+  return suffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+}
+function isGoogleSessionUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    return hostnameMatches(parsed.hostname, GOOGLE_AUTH_AND_WORKSPACE_SUFFIXES);
+  } catch {
+    return false;
+  }
+}
+function shouldAllowAuthPopup(targetUrl) {
+  try {
+    const parsed = new URL(targetUrl);
+    if (parsed.protocol !== "https:") return false;
+    if (hostnameMatches(parsed.hostname, OAUTH_POPUP_HOSTS)) {
+      const pathLower = parsed.pathname.toLowerCase();
+      if (parsed.hostname.endsWith("github.com")) {
+        return pathLower.startsWith("/login");
+      }
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 // electron/tabManager.ts
@@ -51940,6 +52262,8 @@ var ChromiumTabManager = class {
       }
     };
     this.mainWindow = mainWindow2;
+    this.cleanUserAgent = buildCleanChromeUserAgent(import_electron.app.userAgentFallback || "");
+    import_electron.app.userAgentFallback = this.cleanUserAgent;
     this.configureSession(import_electron.session.fromPartition("persist:raven-main"), false);
     this.configureSession(import_electron.session.fromPartition("raven-anonymous"), true);
   }
@@ -51961,6 +52285,7 @@ var ChromiumTabManager = class {
   configureSession(ses, isAnonymous) {
     if (this.configuredSessions.has(ses)) return;
     this.configuredSessions.add(ses);
+    ses.setUserAgent(this.cleanUserAgent);
     ses.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, (details, callback) => {
       const blocked = shouldBlockTrackerRequest({
         url: details.url,
@@ -52035,9 +52360,28 @@ var ChromiumTabManager = class {
       }
     });
     const wc = view.webContents;
+    wc.setUserAgent(this.cleanUserAgent);
     wc.setWindowOpenHandler(({ url, disposition }) => {
       if (!isAllowedNavigationUrl(url)) {
         return { action: "deny" };
+      }
+      if (shouldAllowAuthPopup(url)) {
+        return {
+          action: "allow",
+          overrideBrowserWindowOptions: {
+            width: 520,
+            height: 680,
+            autoHideMenuBar: true,
+            title: "P\u0159ihl\xE1\u0161en\xED \u2014 Raven",
+            webPreferences: {
+              partition,
+              nodeIntegration: false,
+              contextIsolation: true,
+              sandbox: true,
+              webSecurity: true
+            }
+          }
+        };
       }
       if (this.privacy.permissions.popups === "block" && disposition !== "foreground-tab" && disposition !== "background-tab" && disposition !== "new-window") {
         return { action: "deny" };
@@ -52046,6 +52390,10 @@ var ChromiumTabManager = class {
       return { action: "deny" };
     });
     const emitNavState = (url) => {
+      if (!isAnonymous && isGoogleSessionUrl(url)) {
+        import_electron.session.fromPartition("persist:raven-main").cookies.flushStore().catch(() => {
+        });
+      }
       this.sendToUi("raven:tab:state", {
         tabId,
         url,
@@ -52161,7 +52509,13 @@ var ChromiumTabManager = class {
     import_electron.shell.showItemInFolder(savedPath);
     return true;
   }
+  async flushPersistentCookies() {
+    await import_electron.session.fromPartition("persist:raven-main").cookies.flushStore().catch(() => {
+    });
+  }
   destroyAll() {
+    this.flushPersistentCookies().catch(() => {
+    });
     for (const tabId of Array.from(this.tabs.keys())) {
       this.closeTab(tabId);
     }
@@ -52222,6 +52576,24 @@ function createMainWindow() {
     event.preventDefault();
   });
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (shouldAllowAuthPopup(url)) {
+      return {
+        action: "allow",
+        overrideBrowserWindowOptions: {
+          width: 520,
+          height: 680,
+          autoHideMenuBar: true,
+          title: "P\u0159ihl\xE1\u0161en\xED p\u0159es Google \u2014 Raven",
+          webPreferences: {
+            partition: "persist:raven-main",
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: true,
+            webSecurity: true
+          }
+        }
+      };
+    }
     if (isAllowedNavigationUrl(url)) {
       mainWindow?.webContents.send("raven:tab:open-new", { url, isAnonymous: false });
     }
@@ -52380,12 +52752,17 @@ if (!gotSingleInstanceLock) {
     }
   });
   import_electron2.app.whenReady().then(() => {
+    import_electron2.app.userAgentFallback = buildCleanChromeUserAgent(import_electron2.app.userAgentFallback || "");
     registerIpcHandlers();
     createMainWindow();
     import_electron2.app.on("activate", () => {
       if (import_electron2.BrowserWindow.getAllWindows().length === 0) {
         createMainWindow();
       }
+    });
+  });
+  import_electron2.app.on("before-quit", () => {
+    tabManager?.flushPersistentCookies().catch(() => {
     });
   });
   import_electron2.app.on("window-all-closed", () => {

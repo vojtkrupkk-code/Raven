@@ -29,7 +29,7 @@ jobs:
         run: |
           npm run lint
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npx tsx --test src/core/urlUtils.test.ts src/core/browserStore.test.ts electron/trackerBlocker.test.ts src/core/__tests__/calendarStore.test.ts src/core/__tests__/weatherLogic.test.ts src/core/__tests__/wallpapers.test.ts server/search/__tests__/webProxy.test.ts server/search/readerView.test.ts
+          npx tsx --test src/core/urlUtils.test.ts src/core/browserStore.test.ts electron/trackerBlocker.test.ts src/core/__tests__/calendarStore.test.ts src/core/__tests__/weatherLogic.test.ts src/core/__tests__/wallpapers.test.ts src/core/__tests__/instantAnswers.test.ts src/core/__tests__/widgets.test.ts server/news/__tests__/newsService.test.ts server/search/__tests__/webProxy.test.ts server/search/readerView.test.ts
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Raven UI and Electron main process

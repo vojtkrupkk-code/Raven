@@ -1,21 +1,33 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { User } from 'firebase/auth';
 import { RavenAiApp } from './components/apps/RavenAiApp';
 import { RavenCalendarApp } from './components/apps/RavenCalendarApp';
 import { RavenDriveApp } from './components/apps/RavenDriveApp';
+import { RavenMailApp } from './components/apps/RavenMailApp';
+import { RavenNewsApp } from './components/apps/RavenNewsApp';
 import { RavenTranslateApp } from './components/apps/RavenTranslateApp';
 import { RavenWeatherApp } from './components/apps/RavenWeatherApp';
+import { AppSidebar } from './components/AppSidebar';
 import { BrowserChrome } from './components/BrowserChrome';
 import { HomeView } from './components/HomeView';
 import { NativeWebViewport } from './components/NativeWebViewport';
 import { SearchView } from './components/SearchView';
 import { SettingsView } from './components/SettingsView';
+import { SidePanel, type SidePanelTab } from './components/SidePanel';
 import { WebPageView } from './components/WebPageView';
+import {
+  signInWithGoogleForRaven,
+  signOutFromRaven,
+  subscribeGoogleAuth,
+} from './core/googleAuth';
 import {
   addDownloadRecord,
   addFavoriteInState,
   canGoBack,
+  closeOtherTabsInState,
   closeTabInState,
   DEFAULT_FAVORITES,
+  duplicateTabInState,
   getActiveTab,
   getCurrentEntry,
   goBackInTab,
@@ -26,6 +38,9 @@ import {
   openNewTabInState,
   removeFavoriteInState,
   toggleBookmarkInState,
+  toggleMuteTabInState,
+  togglePinTabInState,
+  toggleReadingListItem,
   updateTabTitle,
 } from './core/browserStore';
 import { getDesktopBridge } from './core/desktopBridge';
@@ -50,12 +65,15 @@ import {
   RAVEN_CALENDAR_URL,
   RAVEN_DRIVE_URL,
   RAVEN_HOME_URL,
+  RAVEN_MAIL_URL,
+  RAVEN_NEWS_URL,
   RAVEN_SETTINGS_URL,
   RAVEN_TRANSLATE_URL,
   RAVEN_WEATHER_URL,
 } from './core/urlUtils';
 
 const VALID_SETTINGS_SECTIONS = new Set<SettingsSection>([
+  'account',
   'appearance',
   'search',
   'home',
@@ -97,6 +115,60 @@ export default function App() {
     return initial;
   });
   const [chromeOverlayOpen, setChromeOverlayOpen] = useState(false);
+  const [closedTabs, setClosedTabs] = useState<Array<{ url: string; title: string }>>([]);
+  const [sidePanelOpen, setSidePanelOpen] = useState(false);
+  const [sidePanelTab, setSidePanelTab] = useState<SidePanelTab>('bookmarks');
+  const [findBarOpen, setFindBarOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [tabSearchOpen, setTabSearchOpen] = useState(false);
+  const [tabSearchQuery, setTabSearchQuery] = useState('');
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [hasGmailToken, setHasGmailToken] = useState(false);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const unsubscribe = subscribeGoogleAuth((snapshot) => {
+      setAuthChecking(snapshot.isChecking);
+      setAuthUser(snapshot.user);
+      setHasGmailToken(snapshot.hasGmailToken);
+    });
+    return unsubscribe;
+  }, []);
+
+  const handleGoogleSignIn = async (): Promise<string | null> => {
+    setIsSigningIn(true);
+    setAuthError(null);
+    try {
+      const result = await signInWithGoogleForRaven();
+      setAuthUser(result.user);
+      setHasGmailToken(Boolean(result.accessToken));
+      return result.accessToken;
+    } catch (err) {
+      const code = typeof err === 'object' && err && 'code' in err ? String((err as { code?: string }).code) : '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setAuthError('Přihlášení bylo zrušeno. Zkuste to prosím znovu.');
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError('Prohlížeč zablokoval vyskakovací okno. Povolte vyskakovací okna a zkuste to znovu.');
+      } else {
+        setAuthError('Nepodařilo se přihlásit přes Google. Zkuste to prosím znovu.');
+      }
+      return null;
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleGoogleSignOut = async () => {
+    setAuthError(null);
+    try {
+      await signOutFromRaven();
+    } finally {
+      setAuthUser(null);
+      setHasGmailToken(false);
+    }
+  };
 
   // Listen for Windows Default Browser URL handoff via hash updates (#open=...)
   useEffect(() => {
@@ -153,6 +225,7 @@ export default function App() {
         .savePersistedState({
           favorites: state.favorites,
           bookmarks: state.bookmarks,
+          readingList: state.readingList || [],
           history: state.settings.clearHistoryOnExit ? [] : state.history,
           downloads: state.downloads,
           settings: state.settings,
@@ -164,6 +237,7 @@ export default function App() {
     desktop,
     state.favorites,
     state.bookmarks,
+    state.readingList,
     state.history,
     state.downloads,
     state.settings,
@@ -262,17 +336,61 @@ export default function App() {
         : `${currentEntry.title} | Raven`;
   }, [currentEntry.title, currentEntry.url]);
 
-  // Global keyboard shortcuts (Ctrl+T new tab, Ctrl+Shift+N anonymous tab)
+  // Global keyboard shortcuts (Ctrl+T, Ctrl+Shift+N, Ctrl+Shift+T, Ctrl+F, Ctrl+Shift+A, Ctrl+/-/0, F11)
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'F11') {
+        e.preventDefault();
+        if (!document.fullscreenElement) {
+          document.documentElement.requestFullscreen?.().catch(() => {});
+        } else {
+          document.exitFullscreen?.().catch(() => {});
+        }
+        return;
+      }
+      if (e.key === 'Escape') {
+        setFindBarOpen(false);
+        setTabSearchOpen(false);
+        return;
+      }
       if (!(e.ctrlKey || e.metaKey)) return;
       const key = e.key.toLowerCase();
       if (key === 't' && !e.shiftKey) {
         e.preventDefault();
         setState((prev) => openNewTabInState(prev, prev.settings.homeUrl || RAVEN_HOME_URL));
+      } else if (key === 't' && e.shiftKey) {
+        e.preventDefault();
+        setClosedTabs((prev) => {
+          if (prev.length === 0) return prev;
+          const [last, ...rest] = prev;
+          setState((st) => openNewTabInState(st, last.url, { activate: true }));
+          return rest;
+        });
       } else if (key === 'n' && e.shiftKey) {
         e.preventDefault();
         setState((prev) => openNewTabInState(prev, RAVEN_HOME_URL, { isAnonymous: true }));
+      } else if (key === 'f') {
+        e.preventDefault();
+        setFindBarOpen(true);
+      } else if (key === 'a' && e.shiftKey) {
+        e.preventDefault();
+        setTabSearchOpen((v) => !v);
+        setTabSearchQuery('');
+      } else if (key === '=' || key === '+') {
+        e.preventDefault();
+        setState((prev) => ({
+          ...prev,
+          settings: { ...prev.settings, zoomLevel: Math.min(150, (prev.settings.zoomLevel || 100) + 10) },
+        }));
+      } else if (key === '-') {
+        e.preventDefault();
+        setState((prev) => ({
+          ...prev,
+          settings: { ...prev.settings, zoomLevel: Math.max(70, (prev.settings.zoomLevel || 100) - 10) },
+        }));
+      } else if (key === '0') {
+        e.preventDefault();
+        setState((prev) => ({ ...prev, settings: { ...prev.settings, zoomLevel: 100 } }));
       }
     };
     window.addEventListener('keydown', handleKey);
@@ -290,6 +408,12 @@ export default function App() {
   );
 
   const handleNavigate = (url: string, title?: string) => {
+    // In web mode, route Gmail shortcut directly to the built-in Raven Gmail inbox;
+    // in the native Windows desktop browser (Electron), open real mail.google.com in persistent Chromium.
+    if (!desktop && /^https?:\/\/(mail\.google\.com|gmail\.com)(\/|$)/i.test(url)) {
+      setState((prev) => navigateTabInState(prev, prev.activeTabId, RAVEN_MAIL_URL, 'Gmail'));
+      return;
+    }
     setState((prev) => navigateTabInState(prev, prev.activeTabId, url, title));
   };
 
@@ -304,8 +428,54 @@ export default function App() {
   };
 
   const handleCloseTab = (tabId: string) => {
+    const closing = state.tabs.find((t) => t.id === tabId);
+    if (closing && !closing.isAnonymous) {
+      const entry = getCurrentEntry(closing);
+      if (entry.url !== RAVEN_HOME_URL) {
+        setClosedTabs((prev) => [{ url: entry.url, title: entry.title }, ...prev].slice(0, 15));
+      }
+    }
     desktop?.tabClose(tabId).catch(() => {});
     setState((prev) => closeTabInState(prev, tabId));
+  };
+
+  const handleReopenClosedTab = () => {
+    if (closedTabs.length === 0) return;
+    const [last, ...rest] = closedTabs;
+    setClosedTabs(rest);
+    setState((prev) => openNewTabInState(prev, last.url, { activate: true }));
+  };
+
+  const handleChangeZoom = (delta: number | 'reset') => {
+    setState((prev) => {
+      const current = prev.settings.zoomLevel || 100;
+      const next = delta === 'reset' ? 100 : Math.max(70, Math.min(150, current + delta));
+      return { ...prev, settings: { ...prev.settings, zoomLevel: next } };
+    });
+  };
+
+  const handleToggleFullscreen = () => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  };
+
+  const handleToggleReadingList = (url?: string, title?: string) => {
+    const targetUrl = url || currentEntry.url;
+    const targetTitle = title || currentEntry.title;
+    setState((prev) => toggleReadingListItem(prev, targetUrl, targetTitle));
+    setSidePanelTab('reading');
+    setSidePanelOpen(true);
+  };
+
+  const runFindInPage = (direction: 'next' | 'prev' = 'next') => {
+    if (!findQuery.trim()) return;
+    const win = window as unknown as {
+      find?: (str: string, cs?: boolean, backward?: boolean, wrap?: boolean) => boolean;
+    };
+    win.find?.(findQuery.trim(), false, direction === 'prev', true);
   };
 
   const handleNewTab = (isAnonymous = false) => {
@@ -577,146 +747,321 @@ export default function App() {
     }
   }, [desktop, shouldUseNativeChromiumView]);
 
+  const isDarkTheme = state.settings.theme === 'dark';
+  const zoomScale = (state.settings.zoomLevel || 100) / 100;
+  const matchingTabs = state.tabs.filter((t) => {
+    const entry = getCurrentEntry(t);
+    const q = tabSearchQuery.trim().toLowerCase();
+    return !q || entry.title.toLowerCase().includes(q) || entry.url.toLowerCase().includes(q);
+  });
+
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#F8F9FB] dark:bg-[#0B0F17]">
-      <BrowserChrome
-        tabs={state.tabs}
-        activeTab={activeTab}
-        security={security}
-        isCurrentBookmarked={isCurrentBookmarked}
-        bookmarks={state.bookmarks}
-        history={state.history}
-        downloads={state.downloads}
-        settings={state.settings}
-        privacyStats={state.privacyStats}
-        onSelectTab={handleSelectTab}
-        onCloseTab={handleCloseTab}
-        onNewTab={handleNewTab}
-        onGoBack={handleGoBack}
-        onGoForward={handleGoForward}
-        onReload={handleReload}
-        onGoHome={handleGoHome}
+    <div className="h-screen w-screen overflow-hidden flex bg-[#F4F5FA] dark:bg-[#121024]">
+      {/* Sleek Left Vertical Icon Sidebar matching attached screenshot */}
+      <AppSidebar
+        currentUrl={currentEntry.url}
+        isDark={isDarkTheme}
+        sidePanelOpen={sidePanelOpen}
         onNavigate={handleNavigate}
-        onToggleBookmark={handleToggleBookmark}
-        onDeleteBookmark={handleDeleteBookmark}
-        onUpdateSettings={handleUpdateSettings}
-        onClearHistory={handleClearHistory}
-        onTriggerExportBookmarks={handleTriggerExportBookmarks}
-        onTriggerDownloadSpec={handleTriggerDownloadSpec}
-        onRecordWindowsInstallerDownload={handleRecordWindowsInstallerDownload}
-        onClearDownloads={handleClearDownloads}
-        onShowDownloadInFolder={handleShowDownloadInFolder}
-        onPopoverOpenChange={setChromeOverlayOpen}
+        onToggleTheme={() => handleUpdateSettings({ theme: isDarkTheme ? 'light' : 'dark' })}
+        onToggleSidePanel={() => setSidePanelOpen((v) => !v)}
       />
 
-      {currentEntry.url === RAVEN_HOME_URL ? (
-        <HomeView
-          isAnonymous={activeTab.isAnonymous}
-          favorites={state.favorites}
-          bookmarks={state.bookmarks}
-          history={state.history}
-          settings={state.settings}
-          onNavigate={handleNavigate}
-          onOpenInNewTab={handleOpenInNewTab}
-          onAddFavorite={handleAddFavorite}
-          onRemoveFavorite={handleRemoveFavorite}
-          onUpdateSettings={handleUpdateSettings}
-        />
-      ) : searchParsed ? (
-        <SearchView
-          query={searchParsed.query}
-          category={searchParsed.category}
-          reloadNonce={activeTab.reloadNonce}
-          isAnonymous={activeTab.isAnonymous}
-          bookmarks={state.bookmarks}
-          history={state.history}
-          settings={state.settings}
-          onNavigate={handleNavigate}
-          onOpenInNewTab={handleOpenInNewTab}
-        />
-      ) : currentEntry.url.startsWith(RAVEN_WEATHER_URL) ? (
-        <div className="flex-1 min-h-0 overflow-y-auto">
-          <RavenWeatherApp
-            currentLocation={state.settings.weatherLocation}
-            onUpdateLocation={(loc) => handleUpdateSettings({ weatherLocation: loc })}
-            onGoHome={() => handleNavigate(RAVEN_HOME_URL)}
-          />
-        </div>
-      ) : currentEntry.url.startsWith(RAVEN_AI_URL) ? (
-        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          <RavenAiApp
-            initialQuery={(() => {
-              const qIdx = currentEntry.url.indexOf('?');
-              if (qIdx === -1) return undefined;
-              return new URLSearchParams(currentEntry.url.slice(qIdx + 1)).get('q') || undefined;
-            })()}
-            onGoHome={() => handleNavigate(RAVEN_HOME_URL)}
-          />
-        </div>
-      ) : currentEntry.url.startsWith(RAVEN_CALENDAR_URL) ? (
-        <div className="flex-1 min-h-0 overflow-y-auto">
-          <RavenCalendarApp />
-        </div>
-      ) : currentEntry.url.startsWith(RAVEN_DRIVE_URL) ? (
-        <div className="flex-1 min-h-0 overflow-y-auto">
-          <RavenDriveApp />
-        </div>
-      ) : currentEntry.url.startsWith(RAVEN_TRANSLATE_URL) ? (
-        <div className="flex-1 min-h-0 overflow-y-auto">
-          <RavenTranslateApp />
-        </div>
-      ) : settingsRawSection !== null ? (
-        <SettingsView
-          activeSection={settingsSection}
-          settings={state.settings}
+      {/* Main Column: Top Browser Chrome + Active Viewport + Right Side Panel */}
+      <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+        <BrowserChrome
+          tabs={state.tabs}
+          activeTab={activeTab}
+          security={security}
+          isCurrentBookmarked={isCurrentBookmarked}
           bookmarks={state.bookmarks}
           history={state.history}
           downloads={state.downloads}
+          settings={state.settings}
           privacyStats={state.privacyStats}
-          onSelectSection={(sec) => handleNavigate(`${RAVEN_SETTINGS_URL}?section=${sec}`)}
-          onUpdateSettings={handleUpdateSettings}
-          onUpdatePermission={handleUpdatePermission}
+          authUser={authUser}
+          hasGmailToken={hasGmailToken}
+          isSigningIn={isSigningIn}
+          authError={authError}
+          onSignInWithGoogle={handleGoogleSignIn}
+          onSignOutGoogle={handleGoogleSignOut}
+          onSelectTab={handleSelectTab}
+          onCloseTab={handleCloseTab}
+          onNewTab={handleNewTab}
+          onGoBack={handleGoBack}
+          onGoForward={handleGoForward}
+          onReload={handleReload}
+          onGoHome={handleGoHome}
           onNavigate={handleNavigate}
-          onAddBookmark={handleAddBookmark}
+          onToggleBookmark={handleToggleBookmark}
           onDeleteBookmark={handleDeleteBookmark}
-          onDeleteHistoryItem={handleDeleteHistoryItem}
+          onUpdateSettings={handleUpdateSettings}
           onClearHistory={handleClearHistory}
-          onClearAllSiteData={handleClearAllSiteData}
-          onResetDefaultFavorites={handleResetDefaultFavorites}
           onTriggerExportBookmarks={handleTriggerExportBookmarks}
           onTriggerDownloadSpec={handleTriggerDownloadSpec}
-          onTriggerDownloadBuildScript={handleTriggerDownloadBuildScript}
           onRecordWindowsInstallerDownload={handleRecordWindowsInstallerDownload}
           onClearDownloads={handleClearDownloads}
           onShowDownloadInFolder={handleShowDownloadInFolder}
-          onExportFullProfile={handleExportFullProfile}
-          onImportFullProfile={handleImportFullProfile}
-        />
-      ) : shouldUseNativeChromiumView ? (
-        <NativeWebViewport
-          tabId={activeTab.id}
-          url={currentEntry.url}
-          isAnonymous={activeTab.isAnonymous}
-          suspendedByOverlay={chromeOverlayOpen}
-        />
-      ) : (
-        <WebPageView
-          url={currentEntry.url}
-          reloadNonce={activeTab.reloadNonce}
-          security={security}
-          phishingBypassed={activeTab.phishingBypassedUrls.includes(currentEntry.url)}
-          onBypassPhishing={handleBypassPhishing}
-          onGoBackOrHome={() => {
-            if (canGoBack(activeTab)) {
-              handleGoBack();
-            } else {
-              handleNavigate(RAVEN_HOME_URL);
-            }
+          onPopoverOpenChange={setChromeOverlayOpen}
+          canReopenClosedTab={closedTabs.length > 0}
+          onReopenClosedTab={handleReopenClosedTab}
+          onTogglePinTab={(tabId) => setState((prev) => togglePinTabInState(prev, tabId))}
+          onToggleMuteTab={(tabId) => setState((prev) => toggleMuteTabInState(prev, tabId))}
+          onDuplicateTab={(tabId) => setState((prev) => duplicateTabInState(prev, tabId))}
+          onCloseOtherTabs={(tabId) => setState((prev) => closeOtherTabsInState(prev, tabId))}
+          onToggleFindBar={() => setFindBarOpen((v) => !v)}
+          onToggleTabSearch={() => {
+            setTabSearchOpen((v) => !v);
+            setTabSearchQuery('');
           }}
-          onTitleDiscovered={handleTitleDiscovered}
-          onNavigate={handleNavigate}
-          onOpenInNewTab={handleOpenInNewTab}
+          onToggleReadingList={() => handleToggleReadingList()}
+          onChangeZoom={handleChangeZoom}
+          onToggleFullscreen={handleToggleFullscreen}
         />
+
+        {/* Find-in-Page Bar (Ctrl+F) */}
+        {findBarOpen && (
+          <div className="shrink-0 flex items-center justify-end gap-2 px-4 py-2 bg-white dark:bg-[#19162E] border-b border-slate-200 dark:border-white/10 text-xs z-30">
+            <input
+              type="text"
+              value={findQuery}
+              onChange={(e) => setFindQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') runFindInPage(e.shiftKey ? 'prev' : 'next');
+              }}
+              placeholder="Najít na stránce…"
+              autoFocus
+              className="w-56 h-7 px-2.5 rounded-lg bg-slate-100 dark:bg-white/8 border border-slate-200 dark:border-white/12 text-slate-900 dark:text-white focus:outline-none focus:border-[#5B4CE6]"
+            />
+            <button
+              type="button"
+              onClick={() => runFindInPage('prev')}
+              className="px-2 h-7 rounded-lg bg-slate-100 dark:bg-white/8 hover:bg-slate-200 dark:hover:bg-white/15 cursor-pointer"
+            >
+              ↑
+            </button>
+            <button
+              type="button"
+              onClick={() => runFindInPage('next')}
+              className="px-2 h-7 rounded-lg bg-slate-100 dark:bg-white/8 hover:bg-slate-200 dark:hover:bg-white/15 cursor-pointer"
+            >
+              ↓
+            </button>
+            <button
+              type="button"
+              onClick={() => setFindBarOpen(false)}
+              className="px-2 h-7 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 text-slate-500 dark:text-slate-300 cursor-pointer"
+            >
+              Zavřít
+            </button>
+          </div>
+        )}
+
+        <div className="flex-1 min-h-0 flex overflow-hidden">
+          <div
+            className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
+            style={zoomScale !== 1 ? { zoom: zoomScale } : undefined}
+          >
+            {currentEntry.url === RAVEN_HOME_URL ? (
+              <HomeView
+                isAnonymous={activeTab.isAnonymous}
+                favorites={state.favorites}
+                bookmarks={state.bookmarks}
+                readingList={state.readingList || []}
+                history={state.history}
+                downloads={state.downloads}
+                privacyStats={state.privacyStats}
+                settings={state.settings}
+                onNavigate={handleNavigate}
+                onOpenInNewTab={handleOpenInNewTab}
+                onAddFavorite={handleAddFavorite}
+                onRemoveFavorite={handleRemoveFavorite}
+                onUpdateSettings={handleUpdateSettings}
+              />
+            ) : searchParsed ? (
+              <SearchView
+                query={searchParsed.query}
+                category={searchParsed.category}
+                reloadNonce={activeTab.reloadNonce}
+                isAnonymous={activeTab.isAnonymous}
+                bookmarks={state.bookmarks}
+                history={state.history}
+                settings={state.settings}
+                onNavigate={handleNavigate}
+                onOpenInNewTab={handleOpenInNewTab}
+              />
+            ) : currentEntry.url.startsWith(RAVEN_NEWS_URL) ? (
+              <RavenNewsApp
+                onNavigate={handleNavigate}
+                onOpenInNewTab={handleOpenInNewTab}
+              />
+            ) : currentEntry.url.startsWith(RAVEN_MAIL_URL) ? (
+              <RavenMailApp
+                authChecking={authChecking}
+                user={authUser}
+                hasGmailToken={hasGmailToken}
+                isSigningIn={isSigningIn}
+                authError={authError}
+                onSignIn={handleGoogleSignIn}
+                onSignOut={handleGoogleSignOut}
+              />
+            ) : currentEntry.url.startsWith(RAVEN_WEATHER_URL) ? (
+              <div className="flex-1 min-h-0 overflow-y-auto">
+                <RavenWeatherApp
+                  currentLocation={state.settings.weatherLocation}
+                  onUpdateLocation={(loc) => handleUpdateSettings({ weatherLocation: loc })}
+                  onGoHome={() => handleNavigate(RAVEN_HOME_URL)}
+                />
+              </div>
+            ) : currentEntry.url.startsWith(RAVEN_AI_URL) ? (
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                <RavenAiApp
+                  initialQuery={(() => {
+                    const qIdx = currentEntry.url.indexOf('?');
+                    if (qIdx === -1) return undefined;
+                    return new URLSearchParams(currentEntry.url.slice(qIdx + 1)).get('q') || undefined;
+                  })()}
+                  onGoHome={() => handleNavigate(RAVEN_HOME_URL)}
+                />
+              </div>
+            ) : currentEntry.url.startsWith(RAVEN_CALENDAR_URL) ? (
+              <div className="flex-1 min-h-0 overflow-y-auto">
+                <RavenCalendarApp />
+              </div>
+            ) : currentEntry.url.startsWith(RAVEN_DRIVE_URL) ? (
+              <div className="flex-1 min-h-0 overflow-y-auto">
+                <RavenDriveApp />
+              </div>
+            ) : currentEntry.url.startsWith(RAVEN_TRANSLATE_URL) ? (
+              <div className="flex-1 min-h-0 overflow-y-auto">
+                <RavenTranslateApp />
+              </div>
+            ) : settingsRawSection !== null ? (
+              <SettingsView
+                activeSection={settingsSection}
+                settings={state.settings}
+                bookmarks={state.bookmarks}
+                history={state.history}
+                downloads={state.downloads}
+                privacyStats={state.privacyStats}
+                authUser={authUser}
+                hasGmailToken={hasGmailToken}
+                isSigningIn={isSigningIn}
+                authError={authError}
+                onSignInWithGoogle={handleGoogleSignIn}
+                onSignOutGoogle={handleGoogleSignOut}
+                onSelectSection={(sec) => handleNavigate(`${RAVEN_SETTINGS_URL}?section=${sec}`)}
+                onUpdateSettings={handleUpdateSettings}
+                onUpdatePermission={handleUpdatePermission}
+                onNavigate={handleNavigate}
+                onAddBookmark={handleAddBookmark}
+                onDeleteBookmark={handleDeleteBookmark}
+                onDeleteHistoryItem={handleDeleteHistoryItem}
+                onClearHistory={handleClearHistory}
+                onClearAllSiteData={handleClearAllSiteData}
+                onResetDefaultFavorites={handleResetDefaultFavorites}
+                onTriggerExportBookmarks={handleTriggerExportBookmarks}
+                onTriggerDownloadSpec={handleTriggerDownloadSpec}
+                onTriggerDownloadBuildScript={handleTriggerDownloadBuildScript}
+                onRecordWindowsInstallerDownload={handleRecordWindowsInstallerDownload}
+                onClearDownloads={handleClearDownloads}
+                onShowDownloadInFolder={handleShowDownloadInFolder}
+                onExportFullProfile={handleExportFullProfile}
+                onImportFullProfile={handleImportFullProfile}
+              />
+            ) : shouldUseNativeChromiumView ? (
+              <NativeWebViewport
+                tabId={activeTab.id}
+                url={currentEntry.url}
+                isAnonymous={activeTab.isAnonymous}
+                suspendedByOverlay={chromeOverlayOpen || sidePanelOpen || tabSearchOpen}
+              />
+            ) : (
+              <WebPageView
+                url={currentEntry.url}
+                reloadNonce={activeTab.reloadNonce}
+                security={security}
+                phishingBypassed={activeTab.phishingBypassedUrls.includes(currentEntry.url)}
+                onBypassPhishing={handleBypassPhishing}
+                onGoBackOrHome={() => {
+                  if (canGoBack(activeTab)) {
+                    handleGoBack();
+                  } else {
+                    handleNavigate(RAVEN_HOME_URL);
+                  }
+                }}
+                onTitleDiscovered={handleTitleDiscovered}
+                onNavigate={handleNavigate}
+                onOpenInNewTab={handleOpenInNewTab}
+              />
+            )}
+          </div>
+
+          <SidePanel
+            open={sidePanelOpen}
+            activeTab={sidePanelTab}
+            bookmarks={state.bookmarks}
+            readingList={state.readingList || []}
+            history={state.history}
+            currentUrl={currentEntry.url}
+            currentTitle={currentEntry.title}
+            onChangeTab={setSidePanelTab}
+            onClose={() => setSidePanelOpen(false)}
+            onNavigate={handleNavigate}
+            onToggleReadingList={(url, title) => handleToggleReadingList(url, title)}
+            onDeleteBookmark={handleDeleteBookmark}
+          />
+        </div>
+      </div>
+
+      {/* Tab Search Overlay (Ctrl+Shift+A) */}
+      {tabSearchOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center pt-24 bg-slate-950/60 backdrop-blur-xs p-4"
+          onClick={() => setTabSearchOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-label="Hledat v otevřených panelech"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[460px] p-3 bg-white dark:bg-[#19162E] border border-slate-200 dark:border-white/12 rounded-2xl shadow-2xl text-slate-900 dark:text-white"
+          >
+            <input
+              type="text"
+              value={tabSearchQuery}
+              onChange={(e) => setTabSearchQuery(e.target.value)}
+              placeholder="Hledat otevřený panel…"
+              autoFocus
+              className="w-full h-10 px-3 rounded-xl bg-slate-100 dark:bg-white/6 border border-slate-200 dark:border-white/10 text-sm focus:outline-none focus:border-[#5B4CE6]"
+            />
+            <ul className="mt-2 max-h-[300px] overflow-y-auto space-y-1">
+              {matchingTabs.map((t) => {
+                const entry = getCurrentEntry(t);
+                return (
+                  <li key={t.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleSelectTab(t.id);
+                        setTabSearchOpen(false);
+                      }}
+                      className={`w-full px-3 py-2 rounded-xl text-left text-xs flex items-center justify-between gap-2 cursor-pointer ${
+                        t.id === activeTab.id
+                          ? 'bg-[#5B4CE6]/15 text-[#5B4CE6] dark:text-[#C5BEFF]'
+                          : 'hover:bg-slate-100 dark:hover:bg-white/8'
+                      }`}
+                    >
+                      <span className="font-medium truncate">{entry.title}</span>
+                      <span className="text-[11px] text-slate-400 truncate max-w-[45%]">
+                        {entry.url}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        </div>
       )}
     </div>
   );

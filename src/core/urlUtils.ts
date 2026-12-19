@@ -11,6 +11,9 @@ export const RAVEN_AI_URL = 'raven://ai';
 export const RAVEN_CALENDAR_URL = 'raven://calendar';
 export const RAVEN_DRIVE_URL = 'raven://drive';
 export const RAVEN_TRANSLATE_URL = 'raven://translate';
+export const RAVEN_NEWS_URL = 'raven://news';
+export const RAVEN_MAIL_URL = 'raven://mail';
+export const RAVEN_ACCOUNT_URL = 'raven://settings?section=account';
 
 const TRACKING_PARAMS = new Set([
   'utm_source',
@@ -347,6 +350,8 @@ export function getFriendlyTitleForUrl(url: string): string {
   if (url.startsWith(RAVEN_CALENDAR_URL)) return 'Raven Kalendář';
   if (url.startsWith(RAVEN_DRIVE_URL)) return 'Raven Disk';
   if (url.startsWith(RAVEN_TRANSLATE_URL)) return 'Raven Překladač';
+  if (url.startsWith(RAVEN_NEWS_URL)) return 'Zprávy';
+  if (url.startsWith(RAVEN_MAIL_URL)) return 'Gmail';
   const searchParsed = parseSearchUrl(url);
   if (searchParsed) {
     return searchParsed.query ? `${searchParsed.query} – Vyhledávání na webu` : 'Vyhledávání na webu';
@@ -354,6 +359,7 @@ export function getFriendlyTitleForUrl(url: string): string {
   if (url.startsWith('raven://settings')) {
     const section = parseSettingsSection(url);
     const map: Record<string, string> = {
+      account: 'Účet Raven a Google',
       appearance: 'Nastavení — Vzhled',
       search: 'Nastavení — Vyhledávání',
       home: 'Nastavení — Domovská stránka',
