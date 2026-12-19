@@ -45,7 +45,7 @@ jobs:
           $electronVersion = node -p "require('./electron/node_modules/electron/package.json').version"
           if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($electronVersion)) { exit 1 }
           Write-Host "Packaging Raven with Electron $electronVersion"
-          .\electron\node_modules\.bin\electron-builder.cmd --win nsis portable --x64 --config electron-builder.yml "-c.electronVersion=$electronVersion" "-c.npmRebuild=false"
+          .\electron\node_modules\.bin\electron-builder.cmd --win nsis portable --x64 --publish never --config electron-builder.yml "-c.electronVersion=$electronVersion" "-c.npmRebuild=false"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows .exe installer artifacts
