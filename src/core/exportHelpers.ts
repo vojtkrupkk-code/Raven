@@ -128,7 +128,7 @@ if errorlevel 1 (
 )
 
 echo [1/4] Instaluji zakladni balicky...
-call npm install
+call npm install --legacy-peer-deps
 if errorlevel 1 goto :error
 
 echo.

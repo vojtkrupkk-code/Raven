@@ -20,7 +20,7 @@ jobs:
           node-version: 22
 
       - name: Install project dependencies
-        run: npm install
+        run: npm install --legacy-peer-deps
 
       - name: Install Electron packaging tooling
         run: npm --prefix electron install
@@ -28,7 +28,9 @@ jobs:
       - name: Run unit tests and typecheck
         run: |
           npm run lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npx tsx --test src/core/urlUtils.test.ts src/core/browserStore.test.ts electron/trackerBlocker.test.ts src/core/__tests__/calendarStore.test.ts src/core/__tests__/weatherLogic.test.ts src/core/__tests__/wallpapers.test.ts server/search/__tests__/webProxy.test.ts server/search/readerView.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Raven UI and Electron main process
         run: |
