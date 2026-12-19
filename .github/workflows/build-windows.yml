@@ -1,0 +1,53 @@
+name: Build Raven Windows Installer (.exe)
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install project dependencies
+        run: npm install
+
+      - name: Install Electron packaging tooling
+        run: npm --prefix electron install
+
+      - name: Run unit tests and typecheck
+        run: |
+          npm run lint
+          npx tsx --test src/core/urlUtils.test.ts src/core/browserStore.test.ts electron/trackerBlocker.test.ts src/core/__tests__/calendarStore.test.ts src/core/__tests__/weatherLogic.test.ts src/core/__tests__/wallpapers.test.ts server/search/__tests__/webProxy.test.ts server/search/readerView.test.ts
+
+      - name: Build Raven UI and Electron main process
+        run: |
+          $env:ELECTRON_BUILD = "1"
+          npx vite build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/build-electron.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Windows 10/11 .exe installer and portable build
+        run: |
+          .\electron\node_modules\.bin\electron-builder.cmd --win nsis portable --x64 --config electron-builder.yml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows .exe installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Raven-Windows-Installer
+          path: |
+            release/Raven-Setup-*.exe
+            release/Raven-Portable-*.exe
+          if-no-files-found: error

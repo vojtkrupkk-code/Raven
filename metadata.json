@@ -1,0 +1,6 @@
+{
+  "name": "Raven",
+  "description": "Raven — minimalistický moderní internetový prohlížeč. Internet. Bez zbytečností.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

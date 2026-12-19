@@ -1,0 +1,9 @@
+{
+  "name": "raven-desktop-tooling",
+  "private": true,
+  "description": "Isolated Electron & Windows NSIS packaging dependencies for Raven Browser",
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  }
+}

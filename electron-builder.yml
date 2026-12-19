@@ -1,0 +1,45 @@
+appId: cz.ravenbrowser.desktop
+productName: Raven
+copyright: Copyright © 2026 Raven Browser
+directories:
+  output: release
+  buildResources: electron
+
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+
+asar: true
+
+win:
+  icon: electron/icon.ico
+  signExecutable: false
+  target:
+    - target: nsis
+      arch:
+        - x64
+        - arm64
+    - target: portable
+      arch:
+        - x64
+
+nsis:
+  installerIcon: electron/icon.ico
+  uninstallerIcon: electron/icon.ico
+  installerHeaderIcon: electron/icon.ico
+  differentialPackage: false
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Raven
+  uninstallDisplayName: Raven Browser
+  artifactName: Raven-Setup-${version}-${arch}.${ext}
+  installerLanguages:
+    - cs_CZ
+    - en_US
+
+portable:
+  artifactName: Raven-Portable-${version}-${arch}.${ext}
